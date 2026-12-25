@@ -22,7 +22,8 @@ Das GitHub-Repo ist öffentlich: Projektdaten und Dokumente sind per `.gitignore
 
 **Effizienz geht vor Perfektion.** Ziel sind Hunderte Hochschulen:
 - **Standard ist der Schnellmodus** (`fast` → `exams`). `deep` nur auf ausdrücklichen Wunsch.
-- Budgets, Suchplattformen und Filter stehen in `config/research.json`. Drei Suchen ohne Neues: aufhören. Fehlendes vermerken und weiter.
+- **Tokens sparen:** Einzelne Lücken (z. B. Klausurtage) löst die Hauptsitzung selbst, ohne Agenten. Landshut ist abgeschlossen, dort nichts mehr recherchieren.
+- Budgets, Suchplattformen und Filter stehen in `config/research.json`. Zwei Suchen ohne Neues: aufhören. Fehlendes vermerken und weiter.
 - Eine eindeutige, aktuelle offizielle Quelle genügt. Zweitquelle nur bei Widerspruch, Mehrdeutigkeit oder unklarer Zuordnung.
 - Nichts zweimal suchen, abrufen, lesen oder prüfen. Suchen und Abrufe sind gecacht, Suchen protokolliert ein Hook automatisch.
 - Je Studiengang nur aktuelles Handbuch und aktueller Prüfungsplan. Alte Satzungen, Stundenpläne und Handbuchausgaben sperrt `fetch`. **Für Klausuren und Lehrmaterial gilt keine Altersgrenze.**

@@ -1,7 +1,7 @@
 {
  "mode": "fast",
  "modes": {
-  "fast": {"uni": 5, "info": 3, "exam": 5, "followup": 3, "stopAfterEmpty": 3, "samplePercent": 8},
+  "fast": {"uni": 4, "info": 2, "exam": 2, "followup": 1, "stopAfterEmpty": 2, "samplePercent": 8},
   "deep": {"uni": 8, "info": 5, "exam": 20, "followup": 10, "stopAfterEmpty": 5, "samplePercent": 10}
  },
  "batchSize": 5,

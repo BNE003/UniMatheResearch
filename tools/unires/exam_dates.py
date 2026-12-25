@@ -260,6 +260,8 @@ def _pairs(listings, events, sid, series):
                 continue
             progs, exs = bool(set(r["programs"]) & e["programs"]), bool({slugify(x) for x in r["examiners"]} & e["examiners"])
             room, same = bool(_tokens(r["room"]) & _tokens(e["room"])), (e["date"], e["start_time"]) == (r["date"], r["start_time"])
+            if not same and (e["attempt"] == "retake") != (r.get("attempt") == "retake"):
+                continue  # Wiederholungsklausur ist eine eigene Prüfung, keine Verschiebung
             own = sid in e["sources"] or series in e["series"]
             if (same and (progs or exs or room)) or (not same and progs) or (own and (exs or (not r["programs"] and not e["programs"]))):
                 out.append((8 * same + 4 * progs + 3 * exs + 2 * room + own, i, e["id"]))
@@ -302,6 +304,7 @@ def ingest(con, uni: dict, src: dict, semester: str, listings: list[dict], stand
             eid, e = target.get(i), by.get(target.get(i))
             if e is None:
                 key = "|".join([slugify(semester), title_key(r["title"]), "+".join(sorted(map(slugify, r["programs"]))) or "+".join(sorted(map(slugify, r["examiners"]))) or slugify(r["code"] or "")])
+                key += "|retake" if r.get("attempt") == "retake" else ""
                 while con.execute("SELECT 1 FROM exam_dates WHERE university_id=? AND key=?", (uid, key)).fetchone():
                     key += "+"
                 cols = {k: r.get(k) for k in FACTS} | {"university_id": uid, "key": key, "title": r["title"], "semester": semester, "status": r["status"], "published": stand, "last_checked": src["fetched_at"],

@@ -441,6 +441,11 @@ class DateTests(Base):
         self.assertEqual(self.ingest(stand="2027-01-10")["missing"], 1)
         self.assertEqual((self.only()["review"], self.only()["status"]), ("open", "postponed"))
 
+    def test_retake_is_its_own_exam(self):
+        self.ingest({})
+        self.assertEqual(self.ingest({"date": "2027-03-30", "attempt": "retake"}, stand="2027-01-05")["new"], 1)
+        self.assertEqual({e["status"] for e in exam_dates.listing(self.con, today=date(2026, 12, 25))} & {"postponed"}, set())
+
     def test_older_plan_never_wins(self):
         self.ingest({"date": "2027-02-02"}, stand="2027-01-05")
         self.ingest({}, stand="2026-12-15")
