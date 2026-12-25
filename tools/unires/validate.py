@@ -13,7 +13,8 @@ COMPARABLE = NUMERIC | {"state", "kind", "sponsorship", "active"}
 MUST = {"university": ["state", "city", "kind", "sponsorship"], "program": ["duration_semesters"],
         "module": ["code"], "lecturer": ["academic_title", "role", "faculty", "teaching_areas"],
         "module_version": ["ects", "sws", "workload_h", "contents", "exam_form", "exam_duration_min", "aids", "responsible", "lecturers"],
-        "offering": ["exam_form", "exam_duration_min", "aids", "lecturers"], "exam": ["duration_min", "points", "aids"], "regulation": ["issued"]}
+        "offering": ["exam_form", "exam_duration_min", "aids", "lecturers"], "exam": ["duration_min", "points", "aids"], "regulation": ["issued"],
+        "exam_date": []}  # Termine tragen ihre Belege in exam_date_sources
 
 
 def validate(con, uni: dict) -> dict:
@@ -107,6 +108,22 @@ def validate(con, uni: dict) -> dict:
             warnings.append(f"Dokument nicht ausgewertet: {s['url']}")
     for c in con.execute("SELECT description FROM conflicts WHERE university_id=? AND status='open'", (uid,)):
         warnings.append(f"Offener Konflikt: {c[0]}")
+    from .exam_dates import in_period, listing
+    dates = listing(con, "e.university_id=?", (uid,))
+    for e in dates:
+        ref = f"Termin d{e['id']} {e['title']} {e['date'] or 'ohne Datum'}"
+        for s in e["sources"]:
+            state, _ = check_quote(next(iter(con.execute("SELECT text_path FROM documents WHERE id=?", (s["document_id"],))), [None])[0], s["page"], s["quote"])
+            if state == "failed":
+                errors.append(f"{ref}: Zitat steht nicht in {s['url']}")
+        if not e["sources"]:
+            errors.append(f"{ref}: ohne Quelle")
+        if e["date"] and not in_period(e["date"], e["semester"]):
+            errors.append(f"{ref}: liegt nicht im Prüfungszeitraum von {e['semester']}")
+        if e["review"] == "open" and e["effective_status"] != "past":
+            warnings.append(f"{ref}: ungeprüft. {e['review_note'] or ''}")
+        if e["status"] == "conflicting":
+            warnings.append(f"{ref}: widersprüchliche Angaben")
     if not uni.get("state"):
         errors.append("Bundesland fehlt")
     allv = evs + tevs

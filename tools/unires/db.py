@@ -83,8 +83,34 @@ CREATE TABLE IF NOT EXISTS profiles(
   profile_type TEXT NOT NULL, method TEXT NOT NULL, stats TEXT NOT NULL, generated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_topics(
   profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, topic_id TEXT NOT NULL, intensity INTEGER,
-  evidence_status TEXT NOT NULL, confidence REAL NOT NULL, components TEXT NOT NULL, rationale TEXT NOT NULL,
-  source_ids TEXT NOT NULL, overridden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(profile_id, topic_id));
+  evidence_status TEXT NOT NULL, trust TEXT NOT NULL DEFAULT 'none', trust_reasons TEXT NOT NULL DEFAULT '[]', components TEXT NOT NULL, rationale TEXT NOT NULL,
+  source_ids TEXT NOT NULL, overridden INTEGER NOT NULL DEFAULT 0, independent_sources INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(profile_id, topic_id));
+CREATE TABLE IF NOT EXISTS description_versions(
+  id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL REFERENCES modules(id), source_id INTEGER NOT NULL REFERENCES sources(id), semester TEXT,
+  change TEXT NOT NULL, similarity INTEGER, added TEXT, removed TEXT, text TEXT NOT NULL, UNIQUE(module_id, source_id));
+CREATE TABLE IF NOT EXISTS exam_dates(
+  id INTEGER PRIMARY KEY, university_id INTEGER NOT NULL REFERENCES universities(id), key TEXT NOT NULL, title TEXT NOT NULL, code TEXT,
+  faculty TEXT, regulation TEXT, semester TEXT NOT NULL, date TEXT, start_time TEXT, end_time TEXT, duration_min INTEGER,
+  timezone TEXT NOT NULL DEFAULT 'Europe/Berlin', exam_form TEXT, attempt TEXT, aids TEXT, aids_note TEXT, room TEXT, registration_deadline TEXT,
+  status TEXT NOT NULL DEFAULT 'confirmed', trust TEXT NOT NULL DEFAULT 'medium', trust_reasons TEXT NOT NULL DEFAULT '[]', published TEXT,
+  last_checked TEXT, changed_at TEXT, review TEXT NOT NULL DEFAULT 'open', review_note TEXT, notes TEXT, first_seen TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(university_id, key));
+CREATE TABLE IF NOT EXISTS exam_date_links(
+  exam_date_id INTEGER NOT NULL REFERENCES exam_dates(id) ON DELETE CASCADE, kind TEXT NOT NULL, label TEXT NOT NULL, ref_id INTEGER,
+  source_id INTEGER NOT NULL REFERENCES sources(id), certain INTEGER NOT NULL DEFAULT 1, note TEXT, PRIMARY KEY(exam_date_id, kind, label, source_id));
+CREATE TABLE IF NOT EXISTS exam_date_sources(
+  exam_date_id INTEGER NOT NULL REFERENCES exam_dates(id) ON DELETE CASCADE, source_id INTEGER NOT NULL REFERENCES sources(id), document_id INTEGER, page INTEGER,
+  quote TEXT NOT NULL, quote_check TEXT NOT NULL, facts TEXT NOT NULL, published TEXT, listed INTEGER NOT NULL DEFAULT 1, seen_at TEXT NOT NULL,
+  PRIMARY KEY(exam_date_id, source_id));
+CREATE TABLE IF NOT EXISTS exam_date_changes(
+  id INTEGER PRIMARY KEY, exam_date_id INTEGER NOT NULL REFERENCES exam_dates(id) ON DELETE CASCADE, at TEXT NOT NULL, field TEXT NOT NULL,
+  old TEXT, new TEXT, source_id INTEGER REFERENCES sources(id), note TEXT);
+CREATE TABLE IF NOT EXISTS content_gaps(
+  topic_id TEXT PRIMARY KEY, title TEXT NOT NULL, area TEXT NOT NULL, kind TEXT NOT NULL, kinds TEXT NOT NULL, certainty TEXT NOT NULL,
+  missing TEXT NOT NULL, subtopics TEXT NOT NULL, existing TEXT NOT NULL, recommended TEXT NOT NULL, effort TEXT NOT NULL, affected TEXT NOT NULL,
+  independent_sources INTEGER NOT NULL, exam_evidence INTEGER, practice_evidence INTEGER, intensity INTEGER, relevance TEXT NOT NULL,
+  data_quality TEXT NOT NULL, priority TEXT NOT NULL, priority_reasons TEXT NOT NULL, rank INTEGER, gain TEXT NOT NULL,
+  first_seen TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT, app_commit TEXT);
 CREATE TABLE IF NOT EXISTS overrides(
   id INTEGER PRIMARY KEY, entity_type TEXT NOT NULL, entity_key TEXT NOT NULL, field TEXT NOT NULL, value TEXT,
   reason TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(entity_type, entity_key, field));
@@ -98,13 +124,17 @@ CREATE TABLE IF NOT EXISTS activity(
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, university_id INTEGER, message TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_evidence_entity ON evidence(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS ix_topic_evidence ON topic_evidence(module_id, topic_id);
+CREATE TABLE IF NOT EXISTS gap_status(
+  topic_id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_exam_dates ON exam_dates(date);
 CREATE INDEX IF NOT EXISTS ix_sources_uni ON sources(university_id, status);
 """
 
 TABLES = {"university": "universities", "program": "programs", "regulation": "regulations", "module": "modules",
-          "module_version": "module_versions", "lecturer": "lecturers", "offering": "offerings", "exam": "exams"}
+          "module_version": "module_versions", "lecturer": "lecturers", "offering": "offerings", "exam": "exams", "exam_date": "exam_dates"}
 JSON_COLS = {"aliases", "locations", "faculties", "teaching_areas", "contents", "literature", "lecturers", "responsible",
-             "programs", "task_types", "methods", "stats", "components", "source_ids"}
+             "programs", "task_types", "methods", "stats", "components", "source_ids", "trust_reasons", "added", "removed", "facts",
+             "kinds", "subtopics", "existing", "recommended", "affected", "priority_reasons", "gain"}
 
 
 def now() -> str:
@@ -119,12 +149,28 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con) -> None:
+    """Ältere Datenbanken ergänzen. Nur berechnete Spalten werden ersetzt, Recherchedaten nie."""
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(profile_topics)")}
+    if "confidence" not in cols:
+        return
+    con.execute("BEGIN IMMEDIATE")  # Prozentwerte waren nicht kalibriert; die Kategorien berechnet './research profiles' neu
+    for sql in ("ADD COLUMN trust TEXT NOT NULL DEFAULT 'none'", "ADD COLUMN trust_reasons TEXT NOT NULL DEFAULT '[]'",
+                "ADD COLUMN independent_sources INTEGER NOT NULL DEFAULT 0", "DROP COLUMN confidence"):
+        con.execute(f"ALTER TABLE profile_topics {sql}")
+    con.execute("COMMIT")
 
 
 @contextmanager
 def tx(con):
-    """Alles oder nichts; IMMEDIATE verhindert Konflikte paralleler Agenten."""
+    """Alles oder nichts; IMMEDIATE verhindert Konflikte paralleler Agenten. Innerhalb einer Transaktion gilt die äußere."""
+    if con.in_transaction:
+        yield con
+        return
     con.execute("BEGIN IMMEDIATE")
     try:
         yield con
@@ -164,4 +210,5 @@ SCOPE = {
     "module_version": "SELECT v.id FROM module_versions v JOIN modules m ON m.id=v.module_id WHERE m.university_id=?",
     "offering": "SELECT o.id FROM offerings o JOIN modules m ON m.id=o.module_id WHERE m.university_id=?",
     "exam": "SELECT x.id FROM exams x JOIN modules m ON m.id=x.module_id WHERE m.university_id=?",
+    "exam_date": "SELECT id FROM exam_dates WHERE university_id=?",
 }

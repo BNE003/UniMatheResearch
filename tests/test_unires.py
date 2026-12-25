@@ -3,12 +3,13 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 os.environ["UNIRES_DATA"] = tempfile.mkdtemp(prefix="unires-test-")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from unires import archive, config, db, export, extract, profiles, store  # noqa: E402
+from unires import archive, config, db, exam_dates, export, extract, gaps, origins, profiles, store  # noqa: E402
 from unires.fetch import _is_roster, add_source, import_local  # noqa: E402
 from unires.textutil import person_key, quote_in_text, semester_key  # noqa: E402
 from unires.validate import validate  # noqa: E402
@@ -172,6 +173,21 @@ class StoreTests(Base):
             store.resolve(self.con, "Universität München")
 
 
+    def test_foreign_series_is_blocked_before_download(self):
+        from types import SimpleNamespace as NS
+        from unires.cli import check_foreign
+        self.con.execute("UPDATE universities SET website='https://www.example.org'")
+        store.plan(self.con, [self.uni["id"]])
+        ask = lambda urls, why=None, counts=False: check_foreign(self.con, self.uni["id"], NS(urls=urls, why=why, counts=counts))
+        ask(["https://math.example.org/blatt1.pdf"])
+        far = [f"https://uni-fern.de/blatt{i}.pdf" for i in range(3)]
+        for urls, why in ((far[:1], None), (far, "Stil der Aufgaben")):
+            with self.assertRaises(store.UserError):
+                ask(urls, why)
+        ask(far[:2], "Stil der Aufgaben")
+        ask(far, counts=True)
+
+
 class ProfileTests(Base):
     def setUp(self):
         super().setUp()
@@ -199,15 +215,15 @@ class ProfileTests(Base):
         self.save(topics("indirect"))
         p = self.profile()
         self.assertEqual((p["intensity"], p["evidence_status"]), (2, "inferred"))
-        self.assertLess(p["confidence"], .5)
+        self.assertEqual(p["trust"], "low")
 
     def test_handbook_editions_are_one_source(self):
         self.save(topics("module_handbook"))
-        one = self.profile()["confidence"]
+        one = self.profile()["trust"]
         self.source(URL + "alt")
         self.save(topics("module_handbook", src=URL + "alt"))
         p = self.profile()
-        self.assertEqual((p["confidence"], p["evidence_status"]), (one, "supported"))
+        self.assertEqual((p["trust"], p["evidence_status"], p["independent_sources"]), (one, "supported", 1))
 
     def exam(self, points=60):
         return {"type": "exam", "module": "M1", "title": "Probeklausur", "exam_type": "official_practice_exam", "lecturer": "Anna Muster", "points": 60,
@@ -269,6 +285,171 @@ class ProfileTests(Base):
         o = profiles.topic_order()
         for t in store.catalog().values():
             self.assertTrue(all(o[q] < o[t["id"]] for q in t["prerequisites"]))
+
+
+    def test_missing_basics_become_marked_repetition(self):
+        plan = profiles.learning_plan([{"topic_id": "eigenvalues", "intensity": 2, "evidence_status": "supported"}])
+        kinds = [(p["type"], p["topicId"]) for p in plan]
+        own = kinds.index(("module_topic", "3.5"))
+        pre = [p for p in plan if p["type"] == "prerequisite" and p["required"]]
+        self.assertIn("determinant_computation", [t for p in pre for t in p["topicIds"]])
+        self.assertTrue(all(plan.index(p) < own for p in pre))
+        self.assertTrue(all("intensity" not in p for p in pre))
+
+    def test_requested_dependencies_exist(self):
+        c, order = store.catalog(), profiles.topic_order()
+
+        def needs(t):
+            return {q for d in c[t]["prerequisites"] for q in ({d} | needs(d))}
+        for topic, basis in (("eigenvalues", "determinant_computation"), ("eigenvectors", "linear_system_solvability"), ("diagonalization", "eigenvalues"), ("diagonalization", "eigenvectors"),
+                             ("taylor_polynomials", "higher_derivatives"), ("partial_fractions", "factorization"), ("improper_integrals", "limits_functions"), ("gram_schmidt", "dot_product")):
+            self.assertIn(basis, needs(topic), topic)
+            self.assertLess(order[basis], order[topic])
+
+    def test_same_description_counts_once_across_modules(self):
+        text = "inhalte lineare gleichungssysteme matrizen determinanten eigenwerte und vektorräume mit anwendungen in der informatik " * 2
+        other = "inhalte wahrscheinlichkeitsrechnung verteilungen schätzer testverfahren regression und stichproben in der betriebswirtschaft " * 2
+        self.assertGreaterEqual(origins.similarity(text, text.replace("matrizen", "matrix")), origins.IDENTICAL)
+        self.assertLess(origins.similarity(text, other), origins.REVISED)
+        self.save(*(module(name=f"Modul {i}", code=f"X{i}") for i in range(2, 6)))
+        ids = [r[0] for r in self.con.execute("SELECT id FROM modules WHERE code LIKE 'X%' ORDER BY id")]
+        for mid, t in zip(ids, (text, text, other, "kurz")):
+            self.con.execute("INSERT INTO description_versions(module_id,source_id,semester,change,text) VALUES(?,1,'SoSe 2026','first',?)", (mid, t))
+        self.assertEqual(origins.module_groups(self.con), dict(zip(ids, (ids[0], ids[0], ids[2], ids[3]))))
+
+
+class DateTests(Base):
+    ROW = {"title": "Mathematik I", "programs": ["Informatik"], "examiners": ["Muster"], "second_examiners": [], "status": "confirmed", "date": "2027-01-28", "start_time": "10:30",
+           "duration_min": 60, "exam_form": "Klausur", "page": 2, "quote": "Mathematik I, Klausur 60 Minuten", "agrees": True, "code": None, "room": "A1", "aids": None, "aids_note": None, "attempt": None}
+
+    def setUp(self):
+        super().setUp()
+        self.save(module(), lecturer())
+        self.con.execute("UPDATE universities SET website='https://example.org'")
+        self.uni = store.resolve(self.con, "hochschule-test")
+
+    def ingest(self, *rows, url=URL, stand="2026-12-15", **kw):
+        if not self.con.execute("SELECT 1 FROM sources WHERE url=?", (url,)).fetchone():
+            self.source(url)
+        src = dict(self.con.execute("SELECT s.*,d.text_path,d.quality FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.url=?", (url,)).fetchone())
+        return exam_dates.ingest(self.con, self.uni, src, "WiSe 2026/27", [{**self.ROW, **r} for r in rows], stand, **kw)
+
+    def only(self):
+        ls = exam_dates.listing(self.con, today=date(2026, 12, 25))
+        self.assertEqual(len(ls), 1)
+        return ls[0]
+
+    def test_cells(self):
+        self.assertEqual([exam_dates.parse_date(s) for s in ("Do 2027-01-28", "26.01.27", "31.02.2027", "KW 4")], ["2027-01-28", "2027-01-26", None, None])
+        self.assertTrue(exam_dates.in_period("2027-02-01", "WiSe 2026/27"))
+        self.assertFalse(exam_dates.in_period("2027-07-01", "WiSe 2026/27"))
+
+    def test_repeat_run_changes_nothing(self):
+        self.assertEqual(self.ingest({})["new"], 1)
+        self.assertEqual(self.ingest({})["unchanged"], 1)
+        e = self.only()
+        self.assertEqual((e["starts_at"], e["end_time"], e["changes"], e["registration_deadline"]), ("2027-01-28T10:30:00+01:00", "11:30", [], None))
+
+    def test_shared_exam_in_two_plans_is_one_date(self):
+        self.ingest({})
+        self.assertEqual(self.ingest({"programs": ["Elektrotechnik"]}, url="https://example.org/plan-et.pdf", stand=None)["merged"], 1)
+        e = self.only()
+        self.assertEqual(({p["label"] for p in e["programs"]}, len(e["sources"])), ({"Informatik", "Elektrotechnik"}, 2))
+
+    def test_move_is_recorded_and_disappearance_is_no_cancellation(self):
+        self.ingest({})
+        self.assertEqual(self.ingest({"date": "2027-02-02"}, stand="2027-01-05")["changed"], 1)
+        e = self.only()
+        self.assertEqual((e["date"], e["status"], e["changes"][0]["old"], e["changes"][0]["new"]), ("2027-02-02", "postponed", "2027-01-28", "2027-02-02"))
+        self.assertEqual(self.ingest(stand="2027-01-10")["missing"], 1)
+        self.assertEqual((self.only()["review"], self.only()["status"]), ("open", "postponed"))
+
+    def test_older_plan_never_wins(self):
+        self.ingest({"date": "2027-02-02"}, stand="2027-01-05")
+        self.ingest({}, stand="2026-12-15")
+        self.assertEqual(self.only()["date"], "2027-02-02")
+
+    def test_contradiction_is_shown_and_not_exported(self):
+        self.ingest({})
+        self.assertEqual(self.ingest({"start_time": "13:00"}, url="https://example.org/plan-et.pdf")["conflicting"], 1)
+        self.assertEqual(self.only()["status"], "conflicting")
+        self.assertEqual(export.exam_dates(self.con, date(2026, 12, 25)), [])
+
+    def test_manual_correction_survives_new_plan(self):
+        self.ingest({})
+        exam_dates.correct(self.con, 1, "start_time", "14:00", "Aushang")
+        self.ingest({"start_time": "08:00"}, stand="2027-01-05")
+        e = self.only()
+        self.assertEqual((e["start_time"], e["end_time"], e["overridden"]), ("14:00", "15:00", ["start_time"]))
+        for bad in (("date", "28.01.2027"), ("status", "past"), ("id", "3")):
+            with self.assertRaises(store.UserError):
+                exam_dates.correct(self.con, 1, *bad, "x")
+
+    def test_export_versions_and_past_dates(self):
+        out = config.EXPORTS / "dates"
+        self.ingest({})
+        a = export.export_dates(self.con, out, date(2026, 12, 25))
+        self.assertEqual((a["exams"], export.export_dates(self.con, out, date(2026, 12, 26))["dataVersion"]), (1, a["dataVersion"]))
+        b = export.export_dates(self.con, out, date(2027, 1, 29))
+        self.assertEqual((b["exams"], b["dataVersion"]), (0, a["dataVersion"] + 1))
+        self.assertEqual(exam_dates.listing(self.con, today=date(2027, 1, 29))[0]["effective_status"], "past")
+
+    def test_uncertain_module_is_not_exported(self):
+        self.ingest({"programs": ["Maschinenbau"]})
+        self.assertFalse(self.only()["modules"][0]["certain"])
+        self.assertEqual(export.exam_dates(self.con, date(2026, 12, 25)), [])
+
+
+class GapTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.save(module(), topics("module_handbook", "fourier_series"), topics("indirect", "graph_basics"))
+        self.profile(topic="fourier_series")
+
+    def gap(self, t="fourier_series"):
+        return next((g for g in gaps.listing(self.con) if g["topic_id"] == t), None)
+
+    def second_university(self):
+        u = store.add_university(self.con, "Universität Zweitstadt", state="Hessen")
+        store.save(self.con, json.dumps({"university": u["slug"], "records": [module(name="Höhere Mathematik", code="HM"), {**topics("module_handbook", "fourier_series"), "module": "HM"}]}))
+        self.con.execute("UPDATE topic_evidence SET review='verified'")
+        profiles.build(self.con, u["id"])
+
+    def test_one_entry_across_universities(self):
+        gaps.build(self.con)
+        one = self.gap()
+        self.second_university()
+        gaps.build(self.con)
+        g = self.gap()
+        self.assertEqual((len(one["affected"]["universities"]), g["affected"]["states"]), (1, ["Bayern", "Hessen"]))
+        self.assertEqual((g["first_seen"], g["independent_sources"]), (one["first_seen"], 2))
+        self.assertLessEqual(list(gaps.PRIORITY).index(g["priority"]), list(gaps.PRIORITY).index(one["priority"]))
+
+    def test_status_and_note_survive_and_unknown_never_gets_priority(self):
+        gaps.build(self.con)
+        gaps.set_status(self.con, "fourier_series", "planned", "Kapitel in Kurs 2")
+        self.second_university()
+        gaps.build(self.con)
+        self.assertEqual((self.gap()["status"], self.gap()["note"]), ("planned", "Kapitel in Kurs 2"))
+        self.assertEqual((self.gap("graph_basics")["priority"], self.gap("graph_basics")["certainty"]), ("research", "research"))
+        self.assertIsNone(self.gap()["exam_evidence"])  # unbekannt ist nicht 0
+        with self.assertRaises(store.UserError):
+            gaps.set_status(self.con, "fourier_series", "egal", None)
+
+    def test_gap_closes_when_topic_disappears_but_keeps_history(self):
+        gaps.build(self.con)
+        gaps.set_status(self.con, "fourier_series", "in_progress", None)
+        self.con.execute("UPDATE topic_evidence SET review='rejected' WHERE topic_id='fourier_series'")
+        profiles.build(self.con, self.uni["id"])
+        self.assertEqual(gaps.build(self.con)["closed"], 1)
+        self.assertTrue(self.gap()["closed_at"] and self.gap()["status"] == "in_progress")
+
+    def test_reports(self):
+        gaps.refresh(self.con)
+        r = config.BASE / "reports"
+        self.assertIn("Fourierreihen", (r / "content_roadmap.md").read_text(encoding="utf-8"))
+        self.assertTrue(json.loads((r / "content_roadmap.json").read_text(encoding="utf-8"))["gaps"])
+        self.assertIn("Fourierreihen", (r / "content_gaps.csv").read_text(encoding="utf-8-sig"))
 
 
 class TaskTests(Base):

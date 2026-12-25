@@ -14,6 +14,7 @@ Du ermittelst, wer an einer Hochschule Mathematik lehrt und prüft. Phase: `prof
 4. Wechsel über die Jahre festhalten, auch frühere Lehrende (`active: false` nur mit Beleg).
 5. Steht nur der Nachname da, vollen Namen auf der Website klären. Gelingt das nicht, den Nachnamen im `offering` lassen.
 6. Gleichnamige Personen anderer Hochschulen nie vermischen. Die Quelle muss die Zugehörigkeit zeigen.
+7. Lehrmaterial von früheren Hochschulen nicht herunterladen. Hochschule, Zeitraum und Fundstelle genügen.
 
 Nur dienstliche Angaben. Keine E-Mail, Telefonnummer, Fotos, Lebensläufe oder Bewertungsportale.
 

@@ -23,6 +23,8 @@ EXAMPLE = {"university": "hochschule-musterstadt", "records": [
      "duration_min": 90, "points": 90, "access": "public", "questions": [{"number": "1a", "description": "Bestimmtes Integral mit partieller Integration berechnen", "points": 5,
      "difficulty": 2, "task_types": ["calculation"], "topics": [{"topic": "partial_integration", "role": "main"}], "page": 1}],
      "evidence": [{"fields": ["title", "duration_min"], "source": U, "page": 1, "quote": "Bearbeitungszeit 90 Minuten"}]},
+    {"type": "exam_date", "title": "Mathematik II", "semester": "WiSe 2026/27", "date": "2027-01-28", "start_time": "10:30", "duration_min": 90, "programs": ["IF"], "examiners": ["Muster"], "status": "confirmed",
+     "evidence": [{"fields": ["date", "start_time"], "source": U, "page": 1, "quote": "Do 2027-01-28 10:30 Klausur 90 min Mathematik II"}]},
     {"type": "conflict", "module": "IB040", "description": "Handbuch SoSe 2026 nennt 7 ECTS, SPO 2020 nennt 8 ECTS", "status": "open"},
 ]}
 
@@ -101,11 +103,34 @@ def cmd_source(con, a):
                 out(f"{r['id']} [{r['status']}] {r['type'] or '-'} | {r['title'] or '-'} | {r['pages'] or '?'} S. | {r['url']}" + (f" | {r['error'] or r['note']}" if r["error"] or r["note"] else ""))
 
 
+TEACHING = ("skript", "folien", "uebungsblatt", "musterloesung", "tutorium", "lernmaterial", "formelsammlung")
+
+
+def check_foreign(con, uid: int, a) -> None:
+    """Lehrmaterial fremder Herkunft zählt nicht für das Modul: vor dem Laden begründen und auf wenige Beispiele begrenzen."""
+    from urllib.parse import urlsplit
+    from .store import UserError
+    host = lambda u: ".".join(urlsplit(re.sub(r"^https?://web\.archive\.org/web/[^/]+/", "", u or "")).netloc.lower().split(":")[0].split(".")[-2:])
+    own = host(con.execute("SELECT website FROM universities WHERE id=?", (uid,)).fetchone()[0])
+    planned = con.execute("SELECT 1 FROM tasks WHERE university_id=?", (uid,)).fetchone()
+    known = [r[0] for r in con.execute(f"SELECT url FROM sources WHERE document_id IS NOT NULL AND type IN ({','.join('?' * len(TEACHING))})", TEACHING)]
+    new = [u for u in a.urls if u not in known and (host(u) != own or not planned)]
+    if not new or a.counts:
+        return
+    if not a.why:
+        raise UserError("Material fremder Herkunft. Zählt es nachweislich zu diesem Modul: --counts. Sonst nicht laden, nur 'source add'. Für einzelne Beispiele --why 'offene Frage'")
+    for h in {host(u) for u in new}:
+        if sum(host(u) == h for u in known) + sum(host(u) == h for u in new) > 2:
+            raise UserError(f"Höchstens 2 Beispiele je fremder Quelle ({h}). Weitere nur als Fundstelle mit 'source add'")
+
+
 def cmd_fetch(con, a):
     from . import store
     from .fetch import FetchError, fetch
     uid = store.resolve(con, a.uni)["id"] if a.uni else None
     bad = 0
+    if uid and a.type in TEACHING:
+        check_foreign(con, uid, a)
     for url in a.urls:
         try:
             r = fetch(con, url, uid, a.type, a.render, a.refresh, a.ocr)
@@ -249,17 +274,18 @@ def cmd_review(con, a):
             for e in todo[:a.limit]:
                 out(f"#{e['ref']} {e['label']}\n    [{e['quote_check']}] Quelle {e['source_id']} S.{e['page'] or '-'} {e.get('semester') or ''} | {e['url']}\n    „{e['quote']}“")
     else:
-        if not a.ids or not re.fullmatch(r"t?\d+(-t?\d+)?(,t?\d+(-t?\d+)?)*", a.ids):
-            raise store.UserError("--ids angeben, z. B. 3,7-9 für Feldbelege oder t4,t6-t12 für Themenbelege")
+        if not a.ids or not re.fullmatch(r"[td]?\d+(-[td]?\d+)?(,[td]?\d+(-[td]?\d+)?)*", a.ids):
+            raise store.UserError("--ids angeben, z. B. 3,7-9 für Feldbelege oder t4,t6-t12 für Themenbelege, d3 für Termine")
         if a.action == "rejected" and not a.note:
             raise store.UserError("--note mit Begründung fehlt")
         ids = []
         for part in a.ids.split(","):
             x, _, y = part.partition("-")
-            pre = "t" if x.startswith("t") else ""
-            ids += [f"{pre}{i}" for i in range(int(x.lstrip("t")), int((y or x).lstrip("t")) + 1)]
+            pre = x[0] if x[0] in "td" else ""
+            ids += [f"{pre}{i}" for i in range(int(x.lstrip("td")), int((y or x).lstrip("td")) + 1)]
         # Bereiche dürfen Lücken und bereits geprüfte Belege enthalten, aber nur diese Hochschule betreffen.
-        ok = {e["ref"] for u in scope(con, a) for e in [*({"ref": str(e["id"])} for e in store.evidence(con, u["id"])), *({"ref": f"t{t['id']}"} for t in store.topic_evidence(con, u["id"]))]}
+        ok = {e["ref"] for u in scope(con, a) for e in [*({"ref": str(e["id"])} for e in store.evidence(con, u["id"])), *({"ref": f"t{t['id']}"} for t in store.topic_evidence(con, u["id"])),
+                                                  *({"ref": f"d{r[0]}"} for r in con.execute("SELECT id FROM exam_dates WHERE university_id=?", (u["id"],)))]}
         out(store.review(con, [i for i in ids if i in ok], a.action, a.note))
 
 
@@ -311,12 +337,80 @@ def cmd_profiles(con, a):
     from .profiles import build
     for u in scope(con, a):
         out({"university": u["slug"], "profiles": build(con, u["id"])})
+    from .gaps import refresh
+    out({"gaps": refresh(con)})
 
 
 def cmd_report(con, a):
     from . import store
     from .report import report
     out(report(con, store.resolve(con, a.uni), a.modules, a.title or "Recherchebericht", config.BASE / "reports" / f"{a.name}.md"))
+
+
+def cmd_dates(con, a):
+    from . import exam_dates as X
+    from . import store
+    unis = scope(con, a)
+    mid = store.find_module(con, unis[0]["id"], a.module)["id"] if a.module and a.uni else None
+    if a.module and not a.uni:
+        raise store.UserError("--module nur zusammen mit --uni")
+    if a.action == "extract":
+        out(X.extract(con, unis, a.ref))
+    elif a.action == "refresh":
+        out(X.refresh(con, unis, mid, a.max_age, not a.known_only))
+    elif a.action == "set":
+        if not (a.ref and a.ref.isdigit() and a.field and a.reason):
+            raise store.UserError("Aufruf: dates set ID --field status --value cancelled --reason 'Begründung'")
+        X.correct(con, int(a.ref), a.field, a.value, a.reason)
+        out("ok")
+    else:
+        ids = {u["id"] for u in unis}
+        for e in X.listing(con):
+            if e["university_id"] in ids and (not mid or any(m["ref_id"] == mid for m in e["modules"])) and (a.all or e["effective_status"] != "past"):
+                who = ", ".join(x["label"] for x in e["examiners"])
+                out(f"{e['id']} | {e['weekday'] or '--'} {e['date'] or 'ohne Datum'} {e['start_time'] or ''} | {e['title']} | {', '.join(p['label'] for p in e['programs']) or '-'} | {who or '-'} | {e['duration_min'] or '?'} min | "
+                    f"{X.STATUS[e['effective_status']]} | {e['short_name'] or e['university']} | " + (", ".join(m["label"] + ("" if m["certain"] else " (unsicher)") for m in e["modules"]) or "Modul nicht erfasst") + (" | UNGEPRÜFT" if e["review"] == "open" else ""))
+
+
+def cmd_gaps(con, a):
+    from . import gaps
+    if a.action == "build":
+        out(gaps.refresh(con))
+    elif a.action == "set":
+        if not (a.topic and a.status):
+            raise gaps.UserError("Aufruf: gaps set THEMA --status planned [--note '…']")
+        old = con.execute("SELECT note FROM gap_status WHERE topic_id=?", (a.topic,)).fetchone()
+        gaps.set_status(con, a.topic, a.status, a.note if a.note is not None else old and old["note"])
+        gaps.report(con)
+        out("ok")
+    elif a.action == "show":
+        g = next((g for g in gaps.listing(con) if g["topic_id"] == a.topic), None)
+        if not g:
+            raise gaps.UserError("Kein Eintrag zu diesem Thema")
+        out(g)
+    else:
+        out(gaps.summary(con))
+        for g in gaps.listing(con)[:a.limit]:
+            out(f"{g['rank'] or '-'} | {g['topic_id']} | {g['title']} | {gaps.KIND[g['kind']]} | {gaps.PRIORITY[g['priority']]} | Aufwand {g['effort']} | {gaps.STATUS[g['status']]}" + (f" | {g['hint']}" if g["hint"] else ""))
+
+
+def cmd_app(con, a):
+    """App-Inhalte neu einlesen (nur lesend) und Lücken neu berechnen."""
+    import subprocess
+    from .store import UserError
+    old = json.loads((config.CATALOG / "unimathe_topics.json").read_text(encoding="utf-8"))
+    title = lambda d: {(t["id"], c["index"]): c["title"].split(" · ")[-1] for t in d["topics"] for c in t["chapters"]}
+    for script, args in (("build_app_catalog.py", ["--app", a.app] if a.app else []), ("build_math_catalog.py", [])):
+        r = subprocess.run([sys.executable, "-I", str(config.ROOT / "scripts" / script), *args], capture_output=True, text=True)
+        if r.returncode:
+            raise UserError(f"{script}: {(r.stderr or r.stdout).strip()[-600:]}")
+        out(r.stdout.strip().splitlines()[0])
+    from . import coverage, gaps
+    data = coverage.build(Path(a.app)) if a.app else coverage.build()
+    before, after = title(old), title(json.loads((config.CATALOG / "unimathe_topics.json").read_text(encoding="utf-8")))
+    out({"appCommit": data["appCommit"], "neue Kapitel": [f"{k[0]}:{k[1]} {v}" for k, v in after.items() if k not in before],
+         "umbenannt oder verschoben, Zuordnung in catalog/topics.txt prüfen": [f"{k[0]}:{k[1]} {before[k]} -> {after.get(k, 'entfallen')}" for k in before if after.get(k) != before[k]],
+         "könnten Lücken schließen, in catalog/topics.txt eintragen": [x for x in data["unmappedChapters"] if x["maybe"]], "gaps": gaps.refresh(con)})
 
 
 def cmd_progress(con, a):
@@ -326,6 +420,9 @@ def cmd_progress(con, a):
 
 def cmd_export(con, a):
     from .export import export
+    if a.only_dates:
+        from .export import export_dates
+        return out(export_dates(con, Path(a.out).resolve()))
     out(export(con, scope(con, a), Path(a.out).resolve()))
 
 
@@ -381,14 +478,15 @@ def main() -> None:
 
     o = lambda *n, **kw: (n, kw)
     add("doctor", cmd_doctor, scoped=False)
-    add("schema", cmd_schema, o("--type", choices=["university", "program", "regulation", "module", "module_version", "lecturer", "offering", "exam", "topics", "conflict"]), scoped=False)
+    add("schema", cmd_schema, o("--type", choices=["university", "program", "regulation", "module", "module_version", "lecturer", "offering", "exam", "exam_date", "topics", "conflict"]), scoped=False)
     add("uni", cmd_uni, o("action", choices=["add", "list", "show"]), o("ref", nargs="?"), o("--name"), o("--short"), o("--alias", action="append"),
         o("--city"), o("--website"), o("--kind"), o("--type"))
     add("state", cmd_state, o("state"), o("--source"), o("--expected", type=int), o("--note"), scoped=False)
     add("source", cmd_source, o("action", choices=["add", "list", "done", "skip"]), o("url", nargs="?"),
         o("--type", choices=list(SOURCE_TYPES)), o("--title"), o("--status"), o("--note"))
     add("fetch", cmd_fetch, o("urls", nargs="+"), o("--uni"), o("--type", choices=list(SOURCE_TYPES)),
-        o("--render", action="store_true"), o("--refresh", action="store_true"), o("--ocr", action="store_true"), scoped=False)
+        o("--render", action="store_true"), o("--refresh", action="store_true"), o("--ocr", action="store_true"),
+        o("--counts", action="store_true", help="Lehrmaterial auf fremder Domain gehört nachweislich zu diesem Modul"), o("--why", help="Grund für ein einzelnes fremdes Beispiel"), scoped=False)
     add("text", cmd_text, o("ref"), o("--pages"), o("--grep"), o("--context", type=int, default=2),
         o("--tables", action="store_true"), o("--full", action="store_true", help="auch Navigation und Fußzeile"), o("--max-chars", type=int, default=20000), scoped=False)
     add("links", cmd_links, o("ref"), o("--grep"), scoped=False)
@@ -405,8 +503,12 @@ def main() -> None:
     add("module", cmd_module, o("ref"), o("status", choices=MODULE_STATUS))
     add("profiles", cmd_profiles)
     add("report", cmd_report, o("name", help="Dateiname ohne .md"), o("modules", nargs="+", help="Modulcodes"), o("--title"))
+    add("dates", cmd_dates, o("action", choices=["list", "extract", "refresh", "set"], help="extract liest lokale Pläne, refresh ruft bekannte Pläne neu ab"), o("ref", nargs="?"), o("--module"), o("--field"), o("--value"), o("--reason"),
+        o("--max-age", type=int, default=20, help="Stunden, in denen ein Abruf als aktuell gilt"), o("--known-only", action="store_true", help="keine neuen Pläne auf Übersichtsseiten suchen"), o("--all", action="store_true", help="auch vergangene"))
+    add("gaps", cmd_gaps, o("action", choices=["list", "build", "show", "set"]), o("topic", nargs="?"), o("--status", choices=["open", "planned", "in_progress", "implemented", "review", "deferred", "not_relevant"]), o("--note"), o("--limit", type=int, default=25), scoped=False)
+    add("app", cmd_app, o("action", choices=["sync"]), o("--app", help="Pfad zu den App-Inhalten"), scoped=False)
     add("progress", cmd_progress, scoped=False)
-    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")))
+    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")), o("--only-dates", action="store_true", help="nur exam_dates.json"))
     add("dashboard", cmd_dashboard, o("--port", type=int, default=8765), scoped=False)
     a = p.parse_args()
     con = connect()

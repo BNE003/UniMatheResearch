@@ -10,6 +10,8 @@ Du ermittelst, wie Mathematik geprüft wird. Phase: `exams`.
 
 **Prüfungspläne und Hilfsmittellisten** → `offering` je Modul und Semester: Studiengänge, Prüfende (`examiner`, `second_examiner`), Dauer, Prüfungsform, Hilfsmittel. In Tabellen auf die richtige Zeile achten, im Zweifel `./research text ID --pages N --tables`. Unleserliches weglassen.
 
+**Klausurtermine** → eigene Datensätze: Pläne nach dem Abruf mit `./research doc file` einsortieren (Typ `pruefungsplan`, Semester angeben), dann `./research dates extract ID --uni SLUG`. Das Programm liest Tabellen, fasst gemeinsame Klausuren zusammen und hält Änderungen fest. Laufendes und kommendes Semester zuerst. Nur wenn es keine Tabelle erkennt, Zeilen selbst als `exam_date` speichern. Nie Termine ableiten oder hochrechnen, Unbekanntes weglassen. Anmeldefristen nur mit Beleg.
+
 **Klausuren** → `exam`:
 1. Suchen: Seiten der Lehrenden, Fachschaftsarchive, `site:DOMAIN Probeklausur`, verschiedene Jahre, Modulcode, Abkürzungen, frühere Lehrende.
 2. `exam_type` streng trennen: `past_exam` (wirklich geschrieben, Beleg nötig), `official_practice_exam` (von der Lehrperson zum Üben), `exercise_exam`, `memory_protocol`, `student_material`. Eine Übungsklausur ist nie ein Beleg für tatsächliche Prüfungshäufigkeit.

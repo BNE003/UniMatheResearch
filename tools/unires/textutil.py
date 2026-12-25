@@ -20,6 +20,13 @@ def slugify(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", fold(s)).strip("-")
 
 
+_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
+
+
+def title_key(s: str | None) -> str:
+    return "-".join(_ROMAN.get(p, p) for p in slugify(s or "").split("-"))
+
+
 def person_key(name: str) -> str:
     """'Prof. Dr.-Ing. Müller, Anna' und 'Anna Müller' ergeben denselben Schlüssel."""
     s = _TITLES.sub(" ", name.replace("-Ing", " Ing"))

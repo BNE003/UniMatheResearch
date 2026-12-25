@@ -12,7 +12,7 @@ Du erschließt eine Hochschule. Ergebnis ist die Dokumentenliste, auf der alle a
 2. **Studiengänge** mit Mathematikanteil als `program` speichern, mit `priority` laut `CLAUDE.md`. Reihenfolge nach Priorität, außer der Auftrag begrenzt den Umfang.
 3. **Dokumente registrieren**, noch nicht auswerten: `./research source add URL --uni SLUG --type TYP --title "Studiengang, Stand"`. Typen zeigt `./research source add -h`.
    - Modulhandbücher, SPO und Studien- und Prüfungspläne (`studienplan`): aktueller Stand **und** ältere Stände, soweit öffentlich. Lehrende und Inhalte wechseln, das zeigt nur die Zeitreihe.
-   - Prüfungspläne und Hilfsmittellisten möglichst vieler Semester: Sie zeigen, wer wann geprüft hat.
+   - Prüfungspläne und Hilfsmittellisten möglichst vieler Semester: Sie zeigen, wer wann geprüft hat. Pläne des laufenden und kommenden Semesters immer aufnehmen, daraus entstehen die Klausurtermine.
    - Vorlesungsverzeichnisse, Stundenpläne, Personenverzeichnisse, Lehrveranstaltungsseiten.
 4. Verschwundene Dokumente im Web-Archiv suchen: `https://web.archive.org/cdx/search/cdx?url=DOMAIN/PFAD*&filter=mimetype:application/pdf&collapse=digest&limit=200`. Rohfassung mit `…/web/ZEITSTEMPELid_/URL`.
 5. Suchtreffer immer an der Domain prüfen. Dokumente anderer Hochschulen tauchen regelmäßig mit auf.

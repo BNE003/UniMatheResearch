@@ -1,13 +1,15 @@
 """Lokales Dashboard, nur auf diesem Rechner erreichbar (127.0.0.1)."""
 import json
 import secrets
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, store
+from . import config, exam_dates, gaps, store
 from .db import connect, rows
-from .profiles import app_plan, build, prerequisites
+from .profiles import build, learning_plan
+from .quality import READY, TRUST, module_quality
 from .textutil import semester_key
 
 PAGE = Path(__file__).with_name("dashboard.html")
@@ -38,6 +40,18 @@ def overview(con) -> dict:
             "failed": rows(con, "SELECT url,error FROM sources WHERE status='failed' ORDER BY id DESC")}
 
 
+def dates(con) -> dict:
+    return {"token": TOKEN, "status": exam_dates.STATUS, "today": date.today().isoformat(), "exams": exam_dates.listing(con),
+            "modules": rows(con, "SELECT m.id,m.name,m.code,u.name AS university,u.state FROM modules m JOIN universities u ON u.id=m.university_id ORDER BY u.name,m.name")}
+
+
+def content(con) -> dict:
+    ls = gaps.listing(con)
+    areas = json.loads((config.CATALOG / "mathematics_topics.json").read_text(encoding="utf-8"))["areas"]
+    return {"token": TOKEN, "summary": gaps.summary(con, ls), "gaps": ls, "areas": {a["id"]: a["title"]["de"] for a in areas},
+            "labels": {"kind": gaps.KIND, "certainty": gaps.CERTAINTY, "priority": gaps.PRIORITY, "status": gaps.STATUS, "trust": TRUST}}
+
+
 def module(con, mid: int) -> dict:
     m = rows(con, "SELECT m.*,u.name AS university,u.state FROM modules m JOIN universities u ON u.id=m.university_id WHERE m.id=?", (mid,))
     if not m:
@@ -53,11 +67,11 @@ def module(con, mid: int) -> dict:
     m["profiles"] = rows(con, "SELECT p.*,l.name AS lecturer FROM profiles p LEFT JOIN lecturers l ON l.id=p.lecturer_id WHERE module_id=? ORDER BY lecturer_id IS NULL", (mid,))
     for p in m["profiles"]:
         ts = rows(con, "SELECT * FROM profile_topics WHERE profile_id=?", (p["id"],))
-        p["appPlan"] = app_plan(ts)
-        p["prerequisites"] = [cat[t]["title"]["de"] for t in prerequisites(ts)]
+        p["plan"] = learning_plan(ts)
         p["topics"] = [{**t, "title": cat[t["topic_id"]]["title"]["de"], "area": cat[t["topic_id"]]["areaId"], "app": cat[t["topic_id"]]["unimathe"]} for t in ts]
     m["evidence"] = ev
-    m["titles"] = {t: cat[t]["title"]["de"] for t in cat}
+    m["quality"] = module_quality(con, m)
+    m["dates"] = [e for e in exam_dates.listing(con, "e.university_id=?", (m["university_id"],)) if any(x["ref_id"] == mid for x in e["modules"])]
     m["exams"] = rows(con, "SELECT x.*,l.name AS lecturer,s.document_id,s.url FROM exams x LEFT JOIN lecturers l ON l.id=x.lecturer_id LEFT JOIN sources s ON s.id=x.source_id WHERE module_id=?", (mid,))
     for x in m["exams"]:
         x["questions"] = rows(con, "SELECT * FROM exam_questions WHERE exam_id=? ORDER BY id", (x["id"],))
@@ -106,7 +120,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/overview":
                 self._json(overview(con))
             elif u.path == "/api/module":
-                self._json(module(con, int(q["id"][0])))
+                self._json(module(con, int(q["id"][0])) | {"labels": {"trust": TRUST, "export": READY, "status": exam_dates.STATUS}, "token": TOKEN})
+            elif u.path == "/api/gaps":
+                self._json(content(con))
+            elif u.path == "/api/dates":
+                self._json(dates(con))
             elif u.path == "/doc":
                 self._document(con, int(q["id"][0]))
             else:
@@ -136,6 +154,12 @@ class Handler(BaseHTTPRequestHandler):
                 mid = int(b["module"])
                 store.override_intensity(con, mid, b.get("lecturer"), b["topic"], b["value"], b["reason"])
                 build(con, con.execute("SELECT university_id FROM modules WHERE id=?", (mid,)).fetchone()[0])
+                gaps.refresh(con)
+            elif self.path == "/api/gap":
+                gaps.set_status(con, b["topic"], b["status"], b.get("note"))
+                gaps.report(con)
+            elif self.path == "/api/date":
+                exam_dates.correct(con, int(b["id"]), b["field"], b["value"], b["reason"])
             elif self.path == "/api/field":
                 store.override(con, b["type"], int(b["id"]), b["field"], b["value"], b["reason"])
             else:

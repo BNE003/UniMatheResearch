@@ -10,12 +10,13 @@ Du findest heraus, was in der Lehrveranstaltung wirklich behandelt wird. Phase: 
 
 1. Registrierte Quellen der Typen `skript`, `folien`, `uebungsblatt`, `musterloesung`, `tutorium`, `lehrseite`, `lernmaterial`, `formelsammlung` abarbeiten. Dann weitersuchen: persönliche Seiten der Lehrenden, `site:DOMAIN NAME Übungsblatt`, GitHub, Fachschaft, Web-Archiv, frühere Lehrende, Modulcode, Abkürzungen.
 2. **Zuordnung beweisen.** Aus dem Material selbst oder der verlinkenden Seite müssen Hochschule, Modul, Lehrperson und Semester hervorgehen. Fehlt etwas, Feld leer lassen. `lecturer` nur mit Nachweis setzen.
-3. Material derselben Person von einer **anderen Hochschule** nur als `kind: other_institution` speichern, mit Hochschule und Jahr in `note`. Es zählt nie als Nachweis für das Modul.
-4. Je Dokument einen `topics`-Eintrag mit passendem `kind` (`lecture_material`, `exercise_sheet`, `student_material`). Jedes Übungsblatt einzeln, sonst stimmt die Häufigkeit nicht. `emphasis` nur, wenn der Umfang erkennbar ist (eigenes Kapitel oder mehrere Aufgaben = 3, eine Aufgabe = 2, Randbemerkung = 1), `occurrences` = Zahl der Aufgaben. Ausgeschlossene Themen: `excluded`.
-5. Passt kein Thema aus `./research topics`, nichts erfinden, sondern melden.
-6. **Tauschplattformen, unklare Rechte, Logins:** nur `source add` mit Hinweis im Titel, nichts herunterladen. Bei 403 aufhören.
-7. Keine Aufgabentexte oder Lösungen speichern, das Belegzitat ist eine kurze Überschrift oder Formulierung.
-8. Dokument einsortieren mit `./research doc file` (Qualität `official_lecturer`, `verified_teaching`, `third_party` oder `unverified`; Rechte meist `public_unlicensed`).
+3. **Vor jedem Download prüfen, ob das Material zählen kann.** Titel, Linktext und verlinkende Seite genügen dafür: Gehört es zu dieser Hochschule und diesem Modul? Falls nicht, nicht laden, sondern Fundstelle mit `source add` und Hinweis im Titel festhalten. Höchstens 2 Beispieldokumente je fremder Quelle und nur, wenn sie eine offene Frage klären. Nie ganze Übungsblattserien oder Skripte. `./research fetch` verlangt dafür `--why` und sperrt mehr. Gehört Material auf fremder Domain nachweislich zu diesem Modul, `--counts` angeben.
+4. Material derselben Person von einer **anderen Hochschule** nur als `kind: other_institution` speichern, mit Hochschule und Jahr in `note`. Es zählt nie als Nachweis für das Modul.
+5. Je Dokument einen `topics`-Eintrag mit passendem `kind` (`lecture_material`, `exercise_sheet`, `student_material`). Jedes Übungsblatt einzeln, sonst stimmt die Häufigkeit nicht. `emphasis` nur, wenn der Umfang erkennbar ist (eigenes Kapitel oder mehrere Aufgaben = 3, eine Aufgabe = 2, Randbemerkung = 1), `occurrences` = Zahl der Aufgaben. Ausgeschlossene Themen: `excluded`.
+6. Passt kein Thema aus `./research topics`, nichts erfinden, sondern melden.
+7. **Tauschplattformen, unklare Rechte, Logins:** nur `source add` mit Hinweis im Titel, nichts herunterladen. Bei 403 aufhören.
+8. Keine Aufgabentexte oder Lösungen speichern, das Belegzitat ist eine kurze Überschrift oder Formulierung.
+9. Dokument einsortieren mit `./research doc file` (Qualität `official_lecturer`, `verified_teaching`, `third_party` oder `unverified`; Rechte meist `public_unlicensed`).
 
 ## Arbeitsweise (für alle Agenten gleich)
 - Arbeite im Projektordner mit `./research` (Befehle und Regeln in `CLAUDE.md`, sie sind verbindlich).

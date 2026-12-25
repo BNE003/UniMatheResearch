@@ -1,0 +1,545 @@
+"""Prüfungstermine: Tabellen aus Prüfungsplänen lesen, zusammenführen, Änderungen festhalten.
+
+Grundsätze: nichts hochrechnen, Unbekanntes bleibt NULL. Eine gemeinsame Klausur mehrerer Studiengänge ist ein Datensatz.
+"""
+import json
+import re
+from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from . import config
+from .db import dumps, log, now, rows, tx
+from .extract import load_text
+from .store import UserError, check_quote, find_lecturer, override
+from .textutil import norm_text, semester_key, slugify, title_key
+
+TZ = "Europe/Berlin"
+STATUS = {"confirmed": "Offiziell bestätigt", "provisional": "Vorläufig veröffentlicht", "changed": "Geändert", "postponed": "Verschoben", "cancelled": "Abgesagt",
+          "conflicting": "Widersprüchliche Angaben", "not_published": "Noch nicht veröffentlicht", "not_public": "Nicht öffentlich zugänglich", "past": "Vergangen"}
+CURRENT = ("confirmed", "provisional", "changed", "postponed")  # gelten, solange das Datum nicht vorbei ist
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+FACTS = ("date", "start_time", "duration_min", "room", "aids", "aids_note", "exam_form", "attempt", "code", "registration_deadline", "end_time", "regulation", "faculty")
+CORE = ("date", "start_time", "duration_min", "aids", "room")  # Änderungen daran sind für Studierende wichtig
+# Nur mathematische Prüfungen speichern, der Rest des Plans wird nicht gebraucht.
+MATH = re.compile(r"mathe|statisti|stochasti|numeri|algebra|analysis\b(?!.*(business|daten|system))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra", re.I)
+_HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$"),
+         ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
+         ("title", r"fach|modul|prüfung|veranstaltung|bezeichnung")]
+
+
+# --- Zellen lesen ----------------------------------------------------------
+
+def parse_date(s: str) -> str | None:
+    if m := re.search(r"\b(20\d\d)-(\d\d)-(\d\d)\b", s):
+        y, mo, d = map(int, m.groups())
+    elif m := re.search(r"\b(\d{1,2})\.\s?(\d{1,2})\.\s?(20\d\d|\d\d)\b", s):
+        d, mo, y = map(int, m.groups())
+        y += 2000 if y < 100 else 0
+    else:
+        return None
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_time(s: str) -> str | None:
+    m = re.search(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b(?!\.)", re.sub(r"\d{1,2}\.\d{1,2}\.\d{2,4}|20\d\d-\d\d-\d\d", " ", s))
+    return f"{int(m[1]):02d}:{m[2]}" if m else None
+
+
+def parse_minutes(s: str) -> int | None:
+    m = re.search(r"(\d{2,3})\s*min", s, re.I)
+    return int(m[1]) if m else None
+
+
+def weekday(iso: str | None) -> str | None:
+    return WEEKDAYS[date.fromisoformat(iso).weekday()] if iso else None
+
+
+def _clean(s) -> str:
+    s = re.sub(r"(\w)-\s*\n\s*(?=[a-zäöüß])", r"\1", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def header(row: list) -> dict[int, str] | None:
+    """Spalten einer Kopfzeile. Kurze Großbuchstaben (auch senkrecht gesetzt) sind Studiengangskürzel."""
+    out, last = {}, None
+    for i, c in enumerate(row):
+        t = _clean(c)
+        if not t:
+            if c is None and last in ("date", "time"):
+                out[i] = last  # verbundene Zelle "Datum und Uhrzeit"
+            continue
+        key = next((k for k, rx in _HEAD if re.search(rx, t, re.I)), None)
+        squeezed = re.sub(r"\s", "", str(c))
+        if key is None and len(squeezed) <= 6 and re.fullmatch(r"[A-ZÄÖÜ][A-Za-zÄÖÜ]*[A-ZÄÖÜ][A-Za-zÄÖÜ]*", squeezed):
+            key = "program:" + squeezed
+        if key:
+            out[i] = last = key
+    return out if {"date", "title"} <= set(out.values()) else None
+
+
+def parse_row(cols: dict[int, str], row: list) -> dict | None:
+    get = lambda k: _clean(" ".join(str(row[i]) for i, x in cols.items() if x == k and i < len(row) and row[i]))
+    when = get("date") + " " + get("time")
+    d, title = parse_date(when), get("title")
+    if not d or not title:
+        return None
+    form = get("form")
+    wd = re.search(r"\b(Mo|Di|Mi|Do|Fr|Sa|So)\b", when)
+    people = lambda s: [p.strip() for p in re.split(r"[/;,]| und ", s) if re.fullmatch(r"[A-ZÄÖÜ][\w.\- ]+", p.strip())]
+    kind = re.sub(r"\d{2,3}\s*min\.?.*$", "", form).strip() or None
+    return {"date": d, "start_time": parse_time(when), "title": title, "code": ", ".join(get("code").split()) or None, "duration_min": parse_minutes(form) or parse_minutes(get("duration")),
+            "exam_form": "mündlich" if re.search(r"\bm(ü|u)?e?ndl", form, re.I) or form.startswith("mdl") else kind, "room": get("room") or None, "aids": get("aids") or None,
+            "examiners": people(get("examiner")), "second_examiners": people(get("second")), "weekday": wd[1] if wd else None,
+            "programs": [x.split(":", 1)[1] for i, x in cols.items() if x.startswith("program:") and i < len(row) and _clean(row[i])]}
+
+
+def _pdf_tables(path):
+    import pymupdf
+    with pymupdf.open(path) as doc:
+        for n, page in enumerate(doc, 1):
+            marks = [x["rect"] for x in page.get_drawings() if x.get("fill") and x["fill"][0] > .9 and x["fill"][1] > .8 and x["fill"][2] < .6]
+            bottom = 0
+            for t in sorted(page.find_tables().tables, key=lambda t: t.bbox[1]):
+                above = page.get_text("text", clip=pymupdf.Rect(0, max(bottom, t.bbox[1] - 60), page.rect.width, t.bbox[1])).strip().splitlines()
+                bottom = t.bbox[3]
+                # Mindestens halbe Zeilenhöhe, sonst färbt die Nachbarzeile ab.
+                lit = [any((r & (b := pymupdf.Rect(row.bbox))).height > b.height / 2 and (r & b).width > 5 for r in marks) for row in t.rows]
+                yield n, (above or [""])[-1], t.extract(), lit
+
+
+def _html_tables(path):
+    from lxml import html
+    for t in html.fromstring(path.read_bytes()).iter("table"):
+        prev = t.getprevious()
+        body = [[c.text_content() for c in r.iter("td", "th")] for r in t.iter("tr")]
+        yield 1, _clean(prev.text_content()) if prev is not None else "", body, [False] * len(body)
+
+
+def footnote(text: str, aids: str | None) -> str | None:
+    """'***' in der Hilfsmittelspalte verweist auf eine Fußnote im selben Dokument."""
+    m = re.search(r"(?<!\*)(\*+)$", aids or "")
+    if not m:
+        return None
+    hit = re.search(rf"(?<!\*){re.escape(m[1])}(?!\*)[ \t]+(?=[A-ZÄÖÜ])([^\n*]{{15,}})", text)
+    return _clean(hit[1])[:300] if hit else None
+
+
+def _source_line(pages: list[dict], page: int, r: dict) -> tuple[str | None, bool]:
+    """Zweiter, unabhängiger Leseweg: Textzeile mit demselben Datum, derselben Uhrzeit und demselben Titelanfang."""
+    y, m, d = r["date"].split("-")
+    stamps = {r["date"], f"{d}.{m}.{y[2:]}", f"{d}.{m}.{y}", f"{int(d)}.{int(m)}.{y}"}
+    text = next((p["text"] for p in pages if p["page"] == page), "")
+    lines = [re.sub(r"\s+", " ", x).strip() for x in text.splitlines()]
+    dated = [x for x in lines if any(s in x for s in stamps) and (not r["start_time"] or r["start_time"] in x or r["start_time"].lstrip("0") in x)]
+    first = norm_text(r["title"])
+    for x in dated:
+        if first in norm_text(x):
+            return x[:300], True
+    for x in dated:
+        if first.split(" ")[0] in norm_text(x):
+            return x[:300], False
+    return (dated[0][:300] if dated else None), False
+
+
+def published(pages: list[dict]) -> str | None:
+    for p in pages:
+        if m := re.search(r"\bstand\b[: ]*(\d{1,2}\.\d{1,2}\.\d{2,4}|20\d\d-\d\d-\d\d)", p["text"], re.I):
+            return parse_date(m[1])
+    return None
+
+
+def read_plan(src: dict) -> dict:
+    """Liest alle Prüfungen eines Plans. Gibt mathematische Zeilen zurück und zählt den Rest nur."""
+    path, pages = config.DOCUMENTS / src["path"], load_text(src["text_path"])
+    text = "\n".join(p["text"] for p in pages)
+    prov = bool(re.search(r"vorläufig|entwurf|unverbindlich", text, re.I))
+    highlight = bool(re.search(r"(änderung|anpassung)\w*[^.\n]{0,40}(gelb|markiert|farbig)", text, re.I))
+    out, total, cols, width = [], 0, None, 0
+    for page, above, body, lit in (_pdf_tables if path.suffix == ".pdf" else _html_tables)(path):
+        for i, row in enumerate(body):
+            if h := header(row):
+                cols, width = h, len(row)
+                continue
+            r = parse_row(cols, row) if cols and len(row) == width else None
+            if not r:
+                continue
+            total += 1
+            flat = _clean(" ".join(str(c or "") for c in row))
+            r["status"] = "cancelled" if re.search(r"entfällt|abgesagt|fällt aus", flat, re.I) else "postponed" if re.search(r"verschoben|verlegt", flat, re.I) \
+                else "changed" if highlight and lit[i] else "provisional" if prov else "confirmed"
+            r["notes"] = "Im Plan als angepasst markiert" if r["status"] == "changed" else None
+            r["attempt"] = "retake" if re.search(r"wiederhol|nachprüfung|nachklausur", f"{above} {r['title']}", re.I) else None
+            r["heading"], r["page"] = above[:120] or None, page
+            r["aids_note"] = footnote(text, r["aids"])
+            if r["aids"] and not r["aids"].strip("* "):
+                r["aids"] = None
+            r["quote"], r["agrees"] = _source_line(pages, page, r)
+            if r["weekday"] and r["weekday"] != weekday(r["date"]):
+                r["agrees"], r["problem"] = False, f"Wochentag {r['weekday']} passt nicht zum Datum {r['date']}"
+            out.append(r)
+    return {"listings": out, "total": total, "published": published(pages) or src["published"]}
+
+
+# --- Zuordnung -------------------------------------------------------------
+
+def _is_code_of(code: str, name: str) -> bool:
+    """'WIF' passt zu 'Wirtschaftsinformatik': gleicher Anfang, Buchstaben in Reihenfolge."""
+    c, n = slugify(code).replace("-", ""), slugify(name).replace("-", "")
+    if not c or not n.startswith(c[0]):
+        return False
+    it = iter(n)
+    return all(ch in it for ch in c)
+
+
+def _programs(con, uid: int) -> list[dict]:
+    return rows(con, "SELECT p.id,p.name,p.degree,p.abbreviation,x.module_id,m.name AS module,m.code,m.faculty FROM programs p JOIN module_programs x ON x.program_id=p.id JOIN modules m ON m.id=x.module_id WHERE p.university_id=?", (uid,))
+
+
+def link(con, uid: int, r: dict) -> list[dict]:
+    """Bezüge zu Modul, Studiengang und Prüfenden. Unsichere Zuordnungen bleiben gekennzeichnet und werden nie exportiert."""
+    base = lambda s: title_key(re.sub(r"\(.*?\)", "", s))
+    mods, progs, out = rows(con, "SELECT * FROM modules WHERE university_id=?", (uid,)), _programs(con, uid), []
+    key, codes = base(r["title"]), {slugify(c) for c in re.split(r"[,\s]+", r["code"] or "") if c}
+    exact = [m for m in mods if m["code"] and slugify(m["code"]) in codes]
+    named = exact or [m for m in mods if key in {base(m["name"]), *(base(a) for a in m["aliases"] or [])}]
+    near = [p for p in progs if p["module_id"] in {m["id"] for m in named}]
+    scope = {p["id"]: p for p in progs if p["faculty"] in {m["faculty"] for m in named}} if named else {}
+    known = {}
+    for label in r["programs"]:
+        hit = [p for p in scope.values() if (p["abbreviation"] or "").lower() == label.lower() or slugify(label) in (slugify(f"{p['name']} {p['degree']}"), slugify(p["name"]))] or \
+              [p for p in scope.values() if label.isupper() and len(label) <= 4 and _is_code_of(label, p["name"])]
+        known[label] = hit[0] if len(hit) == 1 else None
+        out.append({"kind": "program", "label": label, "ref_id": known[label] and known[label]["id"], "certain": int(bool(known[label])), "note": None if known[label] else "Bezeichnung laut Plan, Studiengang noch nicht erfasst"})
+    for m in named:
+        own = {p["id"] for p in near if p["module_id"] == m["id"]}
+        fits = {lb for lb, p in known.items() if p and p["id"] in own}
+        sure = bool(exact) or bool(fits)
+        if not sure and len(named) > 1 and any(p["id"] in {k["id"] for k in known.values() if k} for p in near):
+            # Ein gleichnamiges Modul eines anderen Studiengangs passt besser.
+            continue
+        foreign = [lb for lb, p in known.items() if p and p["id"] not in own]
+        note = None if sure and not foreign else f"Für {', '.join(foreign)} führt das Handbuch dieses Modul nicht" if sure else \
+            "Nur über den Modulnamen zugeordnet" + (f", Nummer im Plan: {r['code']}" if r["code"] else "") + (f", Studiengänge im Plan: {', '.join(r['programs'])}" if r["programs"] else "")
+        shared = sure and len([x for x in named if {p["id"] for p in near if p["module_id"] == x["id"]} & {k["id"] for k in known.values() if k}]) > 1
+        doubt = shared and any(p["module_id"] != m["id"] and p["id"] in {k["id"] for k in known.values() if k} for p in near) and base(m["name"]) != title_key(m["name"])
+        out.append({"kind": "module", "label": m["code"] or m["name"], "ref_id": m["id"], "certain": int(sure and not doubt),
+                    "note": "Plan nennt den Studiengang, das Handbuch führt aber ein eigenes Modul mit anderem Inhalt. Klärung offen" if doubt else note})
+    for role, names in (("examiner", r["examiners"]), ("second_examiner", r["second_examiners"])):
+        for n in dict.fromkeys(names):
+            p = find_lecturer(con, uid, n)
+            out.append({"kind": role, "label": p["name"] if p else n, "ref_id": p and p["id"], "certain": 1, "note": None})
+    return out
+
+
+# --- Speichern und Änderungen ----------------------------------------------
+
+def _tokens(s: str | None) -> set[str]:
+    return {x for x in re.split(r"[,;+]| und ", (s or "").replace(" ", "").lower()) if x}
+
+
+def _series(url: str) -> str:
+    return re.sub(r"[^a-z]+", "", urlsplit(url).path.rsplit("/", 1)[-1].lower())
+
+
+def _end(start: str | None, minutes: int | None) -> str | None:
+    if not (start and minutes):
+        return None
+    return (datetime.strptime(start, "%H:%M") + timedelta(minutes=minutes)).strftime("%H:%M")
+
+
+def _pairs(listings, events, sid, series):
+    """Mögliche Zuordnungen neuer Zeilen zu bekannten Terminen, beste zuerst."""
+    out = []
+    for i, r in enumerate(listings):
+        for e in events:
+            if title_key(e["title"]) != title_key(r["title"]):
+                continue
+            progs, exs = bool(set(r["programs"]) & e["programs"]), bool({slugify(x) for x in r["examiners"]} & e["examiners"])
+            room, same = bool(_tokens(r["room"]) & _tokens(e["room"])), (e["date"], e["start_time"]) == (r["date"], r["start_time"])
+            own = sid in e["sources"] or series in e["series"]
+            if (same and (progs or exs or room)) or (not same and progs) or (own and (exs or (not r["programs"] and not e["programs"]))):
+                out.append((8 * same + 4 * progs + 3 * exs + 2 * room + own, i, e["id"]))
+    return sorted(out, key=lambda x: (-x[0], x[1], x[2]))
+
+
+def _events(con, uid, semester) -> list[dict]:
+    ev = rows(con, "SELECT * FROM exam_dates WHERE university_id=? AND semester=?", (uid, semester))
+    for e in ev:
+        ls = con.execute("SELECT kind,label FROM exam_date_links WHERE exam_date_id=?", (e["id"],)).fetchall()
+        e["programs"] = {x["label"] for x in ls if x["kind"] == "program"}
+        e["examiners"] = {slugify(x["label"]) for x in ls if x["kind"] == "examiner"} | {slugify(x["label"].split()[-1]) for x in ls if x["kind"] == "examiner"}
+        ss = con.execute("SELECT x.source_id,x.published,s.url FROM exam_date_sources x JOIN sources s ON s.id=x.source_id WHERE exam_date_id=?", (e["id"],)).fetchall()
+        e["sources"], e["series"], e["stand"] = {x["source_id"] for x in ss}, {_series(x["url"]) for x in ss}, max((x["published"] or "" for x in ss), default="")
+    return ev
+
+
+def _change(con, eid, field, old, new, sid, note=None):
+    con.execute("INSERT INTO exam_date_changes(exam_date_id,at,field,old,new,source_id,note) VALUES(?,?,?,?,?,?,?)", (eid, now(), field, old, new, sid, note))
+
+
+def ingest(con, uni: dict, src: dict, semester: str, listings: list[dict], stand: str | None, complete: bool = True, faculty: str | None = None) -> dict:
+    """Übernimmt gelesene Zeilen. complete: der Plan ist vollständig, verschwundene Prüfungen fallen auf."""
+    uid, sid, res = uni["id"], src["id"], {"new": 0, "unchanged": 0, "changed": 0, "merged": 0, "conflicting": 0, "missing": 0}
+    official = (src.get("quality") or "").startswith("official") or urlsplit(src["url"]).netloc.removeprefix("www.") == urlsplit(uni["website"] or "").netloc.removeprefix("www.")
+    with tx(con):
+        events = _events(con, uid, semester)
+        by, used, target = {e["id"]: e for e in events}, set(), {}
+        for _, i, eid in _pairs(listings, events, sid, _series(src["url"])):
+            if i not in target and eid not in used:
+                target[i] = eid
+                used.add(eid)
+        for i, r in enumerate(listings):
+            r["end_time"] = r.get("end_time") or _end(r["start_time"], r["duration_min"])
+            r["faculty"] = r.get("faculty") or faculty
+            facts = {k: r.get(k) for k in FACTS} | {k: r.get(k) for k in ("programs", "examiners", "second_examiners", "heading", "weekday")}
+            state = check_quote(src["text_path"], r["page"], r["quote"])[0] if r.get("quote") else "unchecked"
+            sure = r.get("agrees") and state == "passed"
+            review, rnote = ("verified", "Tabelle und Textebene stimmen überein") if sure else ("open", r.get("problem") or "Bitte gegen das Original prüfen")
+            eid, e = target.get(i), by.get(target.get(i))
+            if e is None:
+                key = "|".join([slugify(semester), title_key(r["title"]), "+".join(sorted(map(slugify, r["programs"]))) or "+".join(sorted(map(slugify, r["examiners"]))) or slugify(r["code"] or "")])
+                while con.execute("SELECT 1 FROM exam_dates WHERE university_id=? AND key=?", (uid, key)).fetchone():
+                    key += "+"
+                cols = {k: r.get(k) for k in FACTS} | {"university_id": uid, "key": key, "title": r["title"], "semester": semester, "status": r["status"], "published": stand, "last_checked": src["fetched_at"],
+                                                         "review": review, "review_note": rnote, "first_seen": now(), "updated_at": now(), "notes": r.get("notes")}
+                eid = con.execute(f"INSERT INTO exam_dates({','.join(cols)}) VALUES({','.join('?' * len(cols))})", tuple(cols.values())).lastrowid
+                res["new"] += 1
+            else:
+                res[_update(con, e, r, sid, _series(src["url"]), stand, src["fetched_at"], review, rnote)] += 1
+            con.execute("DELETE FROM exam_date_links WHERE exam_date_id=? AND source_id=?", (eid, sid))
+            con.executemany("INSERT OR REPLACE INTO exam_date_links VALUES(?,?,?,?,?,?,?)", [(eid, x["kind"], x["label"], x["ref_id"], sid, x["certain"], x["note"]) for x in link(con, uid, r)])
+            con.execute("INSERT OR REPLACE INTO exam_date_sources VALUES(?,?,?,?,?,?,?,?,1,?)", (eid, sid, src["document_id"], r["page"], r.get("quote") or "", state, dumps(facts), stand, now()))
+            _rate(con, eid, official)
+        if complete:
+            for e in events:  # im selben Plan früher genannt, jetzt nicht mehr: nie still als abgesagt werten
+                if e["id"] in used or not (sid in e["sources"] or _series(src["url"]) in e["series"]) or e["status"] == "cancelled" or (stand and e["stand"] > stand):
+                    continue
+                gone = con.execute("UPDATE exam_date_sources SET listed=0 WHERE exam_date_id=? AND listed=1 AND source_id IN (SELECT id FROM sources WHERE id=? OR id IN (%s))" % ",".join(map(str, e["sources"])), (e["id"], sid)).rowcount
+                if gone and not con.execute("SELECT 1 FROM exam_date_sources WHERE exam_date_id=? AND listed=1", (e["id"],)).fetchone():
+                    con.execute("UPDATE exam_dates SET review='open',review_note='Im neueren Plan nicht mehr aufgeführt, bitte klären',changed_at=?,updated_at=? WHERE id=?", (now(), now(), e["id"]))
+                    _change(con, e["id"], "listed", "ja", "nein", sid, "Im neueren Plan nicht mehr aufgeführt")
+                    res["missing"] += 1
+        log(con, f"Prüfungstermine {semester}: " + ", ".join(f"{k} {v}" for k, v in res.items() if v), uid)
+    return res
+
+
+def _update(con, e: dict, r: dict, sid: int, series: str, stand, checked, review, rnote) -> str:
+    locked = {x["field"] for x in con.execute("SELECT field FROM overrides WHERE entity_type='exam_date' AND entity_key=?", (f"{e['university_id']}|{e['key']}",))}
+    first = sid not in e["sources"]
+    own = not first or series in e["series"]
+    newer = (stand or "") > e["stand"] or (own and (stand or "") >= e["stand"])
+    diff = {k: r.get(k) for k in CORE if r.get(k) and e[k] and str(r[k]) != str(e[k])}
+    if not own and "room" in diff and _tokens(r["room"]) & _tokens(e["room"]):
+        diff.pop("room")  # anderer Plan nennt nur einen Teil der Räume
+    fill = {k: r[k] for k in FACTS if r.get(k) and not e[k] and k not in locked}
+    result = "merged" if first else "unchanged"
+    new = dict(fill)
+    if diff and newer:
+        for k, v in diff.items():
+            if k not in locked:
+                new[k] = v
+                _change(con, e["id"], k, str(e[k]), str(v), sid)
+        moved = {"date", "start_time"} & new.keys() & diff.keys()
+        if new.keys() & diff.keys():
+            new["end_time"] = _end(new.get("start_time", e["start_time"]), new.get("duration_min", e["duration_min"])) or e["end_time"]
+            new["changed_at"], result = now(), "changed"
+            if "status" not in locked:
+                new["status"] = "postponed" if moved else "changed"
+    elif {"date", "start_time"} & diff.keys() and (stand or "") == e["stand"] or ({"date", "start_time"} & diff.keys() and not (stand and e["stand"])):
+        note = "Andere offizielle Quelle nennt " + " ".join(str(r[k]) for k in ("date", "start_time") if r.get(k))
+        if e["status"] != "conflicting" and "status" not in locked:
+            new["status"], new["changed_at"] = "conflicting", now()
+            _change(con, e["id"], "status", e["status"], "conflicting", sid, note)
+        result = "conflicting"
+    if newer and r["status"] in ("cancelled", "postponed") and e["status"] != r["status"] and "status" not in locked:
+        _change(con, e["id"], "status", e["status"], r["status"], sid)
+        new["status"], new["changed_at"], result = r["status"], now(), "changed"
+    if newer:
+        new |= {"published": stand or e["published"], "review": review, "review_note": rnote}
+    new |= {"last_checked": max(checked or "", e["last_checked"] or ""), "updated_at": now()}
+    con.execute(f"UPDATE exam_dates SET {','.join(k + '=?' for k in new)} WHERE id=?", (*new.values(), e["id"]))
+    return result
+
+
+def correct(con, eid: int, field: str, value, reason: str) -> None:
+    """Manuelle Korrektur eines Termins mit Eintrag in der Änderungshistorie."""
+    value = str(value).strip() if value not in (None, "") else None
+    ok = {"status": lambda v: v in STATUS and v != "past", "date": lambda v: parse_date(v) == v, "start_time": lambda v: bool(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v)),
+          "duration_min": lambda v: v.isdigit() and 10 <= int(v) <= 480, "registration_deadline": lambda v: parse_date(v) == v, "aids": lambda v: len(v) <= 300, "room": lambda v: len(v) <= 100}
+    row = next(iter(rows(con, "SELECT * FROM exam_dates WHERE id=?", (eid,))), None)
+    if not row or field not in ok or (value is None and field == "status") or (value is not None and not ok[field](value)):
+        raise UserError("Termin, Feld oder Wert ungültig (Datum JJJJ-MM-TT, Uhrzeit HH:MM)")
+    with tx(con):
+        override(con, "exam_date", eid, field, int(value) if value and field == "duration_min" else value, reason)
+        _change(con, eid, field, None if row[field] is None else str(row[field]), value, None, "Manuell: " + reason)
+        e = rows(con, "SELECT * FROM exam_dates WHERE id=?", (eid,))[0]
+        con.execute("UPDATE exam_dates SET end_time=?,changed_at=?,review='verified',review_note='Manuell geprüft' WHERE id=?", (_end(e["start_time"], e["duration_min"]), now(), eid))
+        _rate(con, eid)
+
+
+def _rate(con, eid: int, official: bool | None = None) -> None:
+    e = rows(con, "SELECT * FROM exam_dates WHERE id=?", (eid,))[0]
+    official = "keine offizielle Quelle der Hochschule" not in e["trust_reasons"] if official is None else official
+    ss = con.execute("SELECT quote_check,published FROM exam_date_sources WHERE exam_date_id=? AND listed=1", (eid,)).fetchall()
+    why = ["Prüfungsplan der Hochschule" if official else "keine offizielle Quelle der Hochschule"]
+    if len(ss) > 1:
+        why.append(f"in {len(ss)} Plänen aufgeführt")
+    why.append(f"Stand {date.fromisoformat(e['published']).strftime('%d.%m.%Y')}" if e["published"] else "Plan ohne Datum")
+    why.append("Tabelle und Text stimmen überein" if e["review"] == "verified" else "noch zu prüfen")
+    if con.execute("SELECT 1 FROM overrides WHERE entity_type='exam_date' AND entity_key=?", (f"{e['university_id']}|{e['key']}",)).fetchone():
+        why.append("manuell korrigiert")
+    trust = "low" if e["status"] == "conflicting" or not official else "high" if e["review"] == "verified" else "medium"
+    con.execute("UPDATE exam_dates SET trust=?,trust_reasons=? WHERE id=?", (trust, dumps(why), eid))
+
+
+def sources(con, unis: list[dict], ref: str | None = None) -> list[dict]:
+    ids = [u["id"] for u in unis]
+    return [dict(r) for r in con.execute(
+        "SELECT s.*,d.path,d.text_path,d.semester,d.program,d.published,d.quality FROM sources s JOIN documents d ON d.id=s.document_id "
+        f"WHERE s.type='pruefungsplan' AND s.university_id IN ({','.join('?' * len(ids))}) ORDER BY d.published IS NOT NULL,d.published,s.id", ids)
+        if not ref or ref in (str(r["id"]), r["url"])]
+
+
+def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
+    """Wertet lokal gespeicherte Prüfungspläne aus, ohne Internetzugriff."""
+    by, out = {u["id"]: u for u in unis}, []
+    for s in sources(con, unis, ref):
+        uni = by[s["university_id"]]
+        plan = read_plan(s)
+        semester = s["semester"]
+        names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}
+        keep = [r for r in plan["listings"] if title_key(r["title"]) in names or MATH.search(r["title"])]
+        res = {"source": s["id"], "semester": semester, "rows": plan["total"], "math": len(keep), "published": plan["published"]}
+        if not plan["total"]:
+            res["hint"] = "Keine Tabelle erkannt. Termine mit './research save' (type exam_date) erfassen"
+        elif not semester:
+            res["hint"] = "Dokument ohne Semester. Zuerst: ./research doc file ID --uni … --semester '…'"
+        else:
+            for r in keep:
+                if not r["programs"] and s["program"] and not s["program"].lower().startswith("fakult"):
+                    r["programs"] = [s["program"]]
+            res |= ingest(con, uni, s, semester, keep, plan["published"])
+            con.execute("UPDATE documents SET published=COALESCE(published,?) WHERE id=?", (plan["published"], s["document_id"]))
+        out.append(res)
+    return out
+
+
+def from_record(con, uni: dict, rec, checked: list) -> dict:
+    """Einzelner Termin aus './research save' (Webseite oder nicht lesbarer Plan)."""
+    url, ev, state, page = checked[0]
+    s = dict(con.execute("SELECT s.*,d.text_path,d.published,d.quality FROM sources s LEFT JOIN documents d ON d.id=s.document_id WHERE s.url=?", (url,)).fetchone() or {})
+    if not s:
+        raise UserError("Quelle zuerst abrufen: ./research fetch URL")
+    r = {k: getattr(rec, k, None) for k in FACTS} | {"title": rec.title, "programs": rec.programs or [], "examiners": rec.examiners or [], "second_examiners": rec.second_examiners or [], "status": rec.status,
+                                                       "page": page or 1, "quote": ev.quote, "agrees": False, "heading": None, "weekday": None, "notes": rec.notes}
+    res = ingest(con, uni, s, rec.semester, [r], rec.published or s["published"], complete=False)
+    return {"type": "exam_date", "label": f"{r['title']} {rec.semester}", "action": next((k for k, v in res.items() if v), "unverändert")}
+
+
+# --- Aktualisieren ---------------------------------------------------------
+
+def refresh(con, unis: list[dict], module_id: int | None = None, max_age_h: int = 20, discover: bool = True) -> list[dict]:
+    """Ruft bekannte Pläne des laufenden und kommender Semester neu ab. Handbücher und Lehrmaterial bleiben unberührt."""
+    from . import archive
+    from .extract import extract_links
+    from .fetch import FetchError, add_source, fetch
+    cur, out = semester_key(current_semester()), []
+    fresh = lambda at: at and (datetime.now(ZoneInfo("UTC")) - datetime.fromisoformat(at)) < timedelta(hours=max_age_h)
+    for u in unis:
+        plans = [s for s in sources(con, [u]) if semester_key(s["semester"]) >= cur]
+        if module_id:
+            ok = {r[0] for r in con.execute("SELECT x.source_id FROM exam_date_sources x JOIN exam_date_links l ON l.exam_date_id=x.exam_date_id WHERE l.kind='module' AND l.ref_id=?", (module_id,))}
+            plans = [s for s in plans if s["id"] in ok] or plans
+        res = {"university": u["slug"], "checked": 0, "updated": [], "failed": [], "new_links": []}
+        for s in plans:
+            if fresh(s["fetched_at"]):
+                continue
+            try:
+                fetch(con, s["url"], u["id"], "pruefungsplan", refresh=True)
+            except FetchError as e:
+                res["failed"].append({"url": s["url"], "error": str(e)})
+                continue
+            res["checked"] += 1
+            doc = con.execute("SELECT document_id FROM sources WHERE id=?", (s["id"],)).fetchone()[0]
+            if doc != s["document_id"]:
+                old = con.execute("SELECT * FROM documents WHERE id=?", (s["document_id"],)).fetchone()
+                archive.file(con, u, str(s["id"]), type="pruefungsplan", semester=s["semester"], program=s["program"], title=old["title"], quality=s["quality"], rights=old["rights"])
+                res["updated"].append({"url": s["url"], **extract(con, [u], str(s["id"]))[0]})
+                con.execute("UPDATE sources SET status='analyzed' WHERE id=?", (s["id"],))
+            else:
+                con.execute("UPDATE exam_dates SET last_checked=? WHERE id IN (SELECT exam_date_id FROM exam_date_sources WHERE source_id=?)", (now(), s["id"]))
+        if discover and not module_id:
+            known, wanted = {r[0] for r in con.execute("SELECT url FROM sources")}, re.compile(r"pr(ü|ue|u)e?fungs?(plaene|pläne|plan|termin)|klausur(plan|termin)", re.I)
+            for p in con.execute("SELECT s.id,s.url,d.path,s.fetched_at FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.university_id=? AND s.type IN ('website','pruefungshinweise') AND d.path LIKE '%.html'", (u["id"],)).fetchall():
+                links = lambda path: [x for x in extract_links((config.DOCUMENTS / path).read_bytes(), p["url"]) if wanted.search(x["url"] + " " + x["text"]) and x["url"].lower().split("?")[0].endswith((".pdf", ".html", ".xlsx"))]
+                if not links(p["path"]):
+                    continue  # nur Seiten, die schon einmal auf Prüfungspläne verlinkt haben
+                if not fresh(p["fetched_at"]):
+                    try:
+                        fetch(con, p["url"], u["id"], refresh=True)
+                    except FetchError as e:
+                        res["failed"].append({"url": p["url"], "error": str(e)})
+                        continue
+                path = con.execute("SELECT d.path FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.id=?", (p["id"],)).fetchone()[0]
+                for x in links(path):
+                    if x["url"] not in known:
+                        known.add(x["url"])
+                        add_source(con, x["url"], u["id"], "pruefungsplan", x["text"] or None)
+                        res["new_links"].append(x)
+        out.append(res)
+    return out
+
+
+# --- Abfragen --------------------------------------------------------------
+
+def current_semester(today: date | None = None) -> str:
+    d = today or date.today()
+    if 4 <= d.month <= 9:
+        return f"SoSe {d.year}"
+    y = d.year if d.month >= 10 else d.year - 1
+    return f"WiSe {y}/{(y + 1) % 100:02d}"
+
+
+def in_period(day: str, semester: str) -> bool:
+    """Grobe Plausibilität: Prüfungen eines Semesters liegen zwischen Vorlesungsbeginn und kurz nach Semesterende."""
+    y, half = semester_key(semester)[:2]
+    if not y:
+        return False
+    start, end = (f"{y}-10-01", f"{y + 1}-04-30") if semester.startswith("WiSe") else (f"{y}-04-01", f"{y}-10-31")
+    return start <= day <= end
+
+
+def effective_status(e: dict, today: date | None = None) -> str:
+    """'Vergangen' ergibt sich aus dem Datum und wird nie gespeichert, damit alte Termine nicht als kommend erscheinen."""
+    if e["date"] and e["date"] < (today or date.today()).isoformat():
+        return "past" if e["status"] != "cancelled" else "cancelled"
+    return e["status"]
+
+
+def listing(con, where: str = "1=1", args=(), today: date | None = None) -> list[dict]:
+    """Termine mit allen Bezügen, für Dashboard, Bericht und Export."""
+    t = today or date.today()
+    out = rows(con, f"SELECT e.*,u.name AS university,u.short_name,u.slug,u.state FROM exam_dates e JOIN universities u ON u.id=e.university_id WHERE {where} ORDER BY e.date IS NULL,e.date,e.start_time,e.id", args)
+    for e in out:
+        ls = {}
+        for r in con.execute("SELECT kind,label,ref_id,certain,note FROM exam_date_links WHERE exam_date_id=? ORDER BY kind,label,certain DESC,source_id", (e["id"],)):
+            x = ls.setdefault((r["kind"], r["label"]), dict(r))  # mehrere Pläne, ein Bezug
+            if r["note"] and x["note"] and r["note"] not in x["note"] and not x["certain"]:
+                x["note"] += ". " + r["note"]
+        ls = list(ls.values())
+        e["modules"] = [x | dict(con.execute("SELECT name,code FROM modules WHERE id=?", (x["ref_id"],)).fetchone()) for x in ls if x["kind"] == "module"]
+        e["programs"] = [x | {"name": (con.execute("SELECT name||' '||degree FROM programs WHERE id=?", (x["ref_id"],)).fetchone() or [None])[0]} for x in ls if x["kind"] == "program"]
+        e["examiners"] = [x for x in ls if x["kind"] == "examiner"]
+        e["second_examiners"] = [x for x in ls if x["kind"] == "second_examiner"]
+        e["sources"] = rows(con, "SELECT x.*,s.url,s.title,s.fetched_at FROM exam_date_sources x JOIN sources s ON s.id=x.source_id WHERE exam_date_id=? ORDER BY x.published DESC", (e["id"],))
+        e["changes"] = [dict(r) for r in con.execute("SELECT at,field,old,new,note FROM exam_date_changes WHERE exam_date_id=? ORDER BY id DESC", (e["id"],))]
+        e["weekday"], e["effective_status"] = weekday(e["date"]), effective_status(e, t)
+        e["days_left"] = (date.fromisoformat(e["date"]) - t).days if e["date"] else None
+        e["week"] = "%d-W%02d" % date.fromisoformat(e["date"]).isocalendar()[:2] if e["date"] else None
+        e["starts_at"] = datetime.fromisoformat(f"{e['date']}T{e['start_time']}").replace(tzinfo=ZoneInfo(TZ)).isoformat() if e["date"] and e["start_time"] else e["date"]
+        e["overridden"] = [r[0] for r in con.execute("SELECT field FROM overrides WHERE entity_type='exam_date' AND entity_key=?", (f"{e['university_id']}|{e['key']}",))]
+    return out

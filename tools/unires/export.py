@@ -1,14 +1,19 @@
 """Kompakter Offline-Export für die App: export/unimathe/index.json und je Hochschule eine Datei."""
+import hashlib
 import json
+from datetime import date
 from pathlib import Path
 
 from . import config
 from .db import now, rows
-from .profiles import app_plan, prerequisites
+from .exam_dates import CURRENT, listing
+from .profiles import app_plan, learning_plan, prerequisites
+from .quality import module_quality
 from .store import catalog, title_key
 from .textutil import semester_key, slugify
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+DATES_SCHEMA = 1
 
 
 def _sources(con, ids: set[int]) -> list[dict]:
@@ -29,14 +34,15 @@ def profile_doc(con, p: dict, latest: dict | None) -> tuple[dict, set[int]]:
     topics = []
     for t in sorted(ts, key=lambda t: (-(t["intensity"] if t["intensity"] is not None else -1), t["topic_id"])):
         used |= set(t["source_ids"])
-        topics.append({"topicId": t["topic_id"], "intensity": t["intensity"], "evidenceStatus": t["evidence_status"], "confidence": t["confidence"],
+        topics.append({"topicId": t["topic_id"], "intensity": t["intensity"], "evidenceStatus": t["evidence_status"], "trust": t["trust"], "independentSources": t["independent_sources"],
                        "manual": bool(t["overridden"]), "appCoverage": cat[t["topic_id"]]["unimathe"]["coverage"],
                        "appContentIds": [r["topicId"] + (f"#{r['chapter']}" if r["chapter"] else "") for r in cat[t["topic_id"]]["unimathe"]["refs"]],
                        "sourceIds": [f"s{i}" for i in t["source_ids"]]})
     ex = st["exams"]
     dist = [{"topicId": k, **{g: v for g, v in d.items()}} for k, d in sorted(st["examTopics"].items())]
     return {"profileType": p["profile_type"], "lecturerId": p["lecturer_key"], "method": p["method"], "recommendation": True,
-            "materials": st["materials"], "topics": topics, "appPlan": app_plan(ts), "prerequisiteTopicIds": prerequisites(ts),
+            "materials": st["materials"], "topics": topics, "appPlan": app_plan(ts), "learningPlan": learning_plan(ts),
+            "prerequisites": [{"topicId": q, "required": n["required"], "neededFor": n["for"]} for q, n in prerequisites(ts).items()],
             "examProfile": {**(latest or {}), "historicalExamCount": ex.get("past_exam", 0),
                             "practiceExamCount": ex.get("official_practice_exam", 0) + ex.get("exercise_exam", 0),
                             "memoryProtocolCount": ex.get("memory_protocol", 0), "reliable": st["examTopicsReliable"], "topicDistribution": dist}}, used
@@ -54,6 +60,36 @@ def exam_facts(con, mid: int, programs: set[str] | None = None) -> dict:
     if len(cur) > 1 and (out["durationMinutes"] is None or out["aids"] is None):
         out["variants"] = [{"programs": o["programs"], "durationMinutes": o["exam_duration_min"], "aids": o["aids"]} for o in cur]
     return out
+
+
+def exam_dates(con, today: date | None = None) -> list[dict]:
+    """Nur geprüfte, kommende Termine mit sicherem Modulbezug. Abgesagte bleiben enthalten, damit die App einen übernommenen Vorschlag zurückziehen kann."""
+    out = []
+    for e in listing(con, "e.review='verified'", today=today):
+        mods = [m for m in e["modules"] if m["certain"]]
+        if e["effective_status"] not in CURRENT + ("cancelled",) or e["trust"] == "low" or not e["date"] or e["days_left"] < 0 or not mods:
+            continue
+        src = e["sources"][0]
+        out.append({"id": f"{e['slug']}:{e['key']}", "universityId": e["slug"], "title": e["title"], "moduleIds": [module_id(m) for m in mods], "semester": e["semester"],
+                    "programs": [{"label": p["label"], "id": slugify(p["name"]).replace("-", "_") if p["name"] else None} for p in e["programs"]],
+                    "examinerIds": [r[0] for x in e["examiners"] if x["ref_id"] for r in con.execute("SELECT key FROM lecturers WHERE id=?", (x["ref_id"],))], "date": e["date"], "startsAt": e["starts_at"] if e["start_time"] else None,
+                    "timeZone": e["timezone"], "durationMinutes": e["duration_min"], "examForm": e["exam_form"], "attempt": e["attempt"], "aids": e["aids"], "aidsNote": e["aids_note"], "registrationDeadline": e["registration_deadline"],
+                    "status": e["effective_status"], "trust": e["trust"], "sourceUrl": src["url"], "published": e["published"], "lastChecked": e["last_checked"], "changedAt": e["changed_at"]})
+    return out
+
+
+def export_dates(con, out: Path, today: date | None = None) -> dict:
+    """Eigene Datei mit eigener Version: Termine lassen sich aktualisieren, ohne die App oder die Profile neu auszuliefern."""
+    out.mkdir(parents=True, exist_ok=True)
+    f, items = out / "exam_dates.json", exam_dates(con, today)
+    old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    digest = hashlib.sha256(json.dumps([DATES_SCHEMA, items], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if old.get("contentHash") != digest:
+        _write(f, {"schemaVersion": DATES_SCHEMA, "dataVersion": old.get("dataVersion", 0) + 1, "contentHash": digest, "generatedAt": now(),
+                   "usage": {"suggestionOnly": True, "note": "Termin nur als Vorschlag zeigen, der Nutzer bestätigt oder ändert ihn. Einträge mit date vor dem heutigen Tag nie als kommend anzeigen. Verbindlich ist der Aushang der Hochschule."},
+                   "exams": items})
+        old = json.loads(f.read_text(encoding="utf-8"))
+    return {"file": f.name, "schemaVersion": DATES_SCHEMA, "dataVersion": old["dataVersion"], "exams": len(items)}
 
 
 def export(con, unis: list[dict], out: Path) -> dict:
@@ -90,7 +126,8 @@ def export(con, unis: list[dict], out: Path) -> dict:
             modules.append({"id": module_id(m), "code": m["code"], "name": m["name"], "aliases": m["aliases"] or [], "asOf": v.get("version"), "ects": v.get("ects"),
                             "programs": [{"id": slugify(f"{r['name']} {r['degree']}").replace("-", "_"), "semester": r["semester"]} for r in con.execute(
                                 "SELECT p.name,p.degree,x.semester FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=?", (m["id"],))],
-                            "lecturers": [{"id": k, "roles": [{"role": r, "lastSemester": x} for r, x in sorted(t.items())]} for k, t in teach.items()], "profiles": docs})
+                            "lecturers": [{"id": k, "roles": [{"role": r, "lastSemester": x} for r, x in sorted(t.items())]} for k, t in teach.items()], "profiles": docs,
+                            "quality": {k: v for k, v in module_quality(con, m).items() if k not in ("description", "conflicts")}})
         if not modules:
             skipped.append(u["slug"])
             continue
@@ -110,9 +147,11 @@ def export(con, unis: list[dict], out: Path) -> dict:
         "schemaVersion": SCHEMA_VERSION, "generatedAt": now(), "appContentCommit": app["source"]["commit"],
         "intensityScale": {"0": "ausgeschlossen", "1": "Grundlagen", "2": "Standard", "3": "Intensiv", "null": "unbekannt"},
         "fallbackOrder": ["lecturer_specific", "module_general", "program_general", "app_template", "manual_selection"],
-        "appTemplates": app["learningPlan"]["templates"], "universities": index})
-    _write(out / "topics.json", {"schemaVersion": SCHEMA_VERSION, "topics": [{"id": t["id"], "title": t["title"]} for t in catalog().values()]})
-    return {"out": str(out), "universities": index, "without_profiles": skipped}
+        "trustScale": {"high": "mehrere unabhängige Quellen oder amtlicher Plan", "medium": "eine offizielle Quelle", "low": "nur abgeleitet oder schwache Quelle", "none": "nicht belegt"},
+        "planItemTypes": {"module_topic": "belegter Modulinhalt", "prerequisite": "mathematische Voraussetzung, kein belegter Prüfungsstoff", "missing_in_app": "in UniMathe noch nicht vorhanden"},
+        "examDates": (dates := export_dates(con, out)), "appTemplates": app["learningPlan"]["templates"], "universities": index})
+    _write(out / "topics.json", {"schemaVersion": SCHEMA_VERSION, "topics": [{"id": t["id"], "title": t["title"], "prerequisites": t["prerequisites"], "optionalPrerequisites": t["optionalPrerequisites"]} for t in catalog().values()]})
+    return {"out": str(out), "universities": index, "without_profiles": skipped, "examDates": dates}
 
 
 def _write(p: Path, data) -> None:

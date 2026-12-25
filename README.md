@@ -13,11 +13,18 @@ Claude Code in diesem Ordner öffnen, dann:
 | `/research-professor Name, Hochschule` | Eine Lehrperson |
 | `/resume-research [Hochschule oder Land]` | Nach Abbruch oder Nutzungslimit weitermachen |
 | `/validate-research [Hochschule oder Land]` | Belege, Widersprüche, Dubletten prüfen |
+| `/update-exam-dates [Land, Hochschule oder Modul]` | Nur Klausurtermine aktualisieren, ohne Handbücher neu auszuwerten |
 | `/export-app [Hochschule oder Land]` | Geprüfte Daten nach `export/unimathe/` (JSON für die App) |
 
 Neue oder geänderte Agenten in `.claude/agents/` gelten erst in einer neu gestarteten Sitzung.
 
-Dashboard im Browser: `./research dashboard`, dann http://127.0.0.1:8765 öffnen. Dort lassen sich Themen, Belege, Dokumente und Klausuranalysen ansehen und Lernintensitäten korrigieren.
+Dashboard im Browser: `./research dashboard`, dann http://127.0.0.1:8765 öffnen. Drei Bereiche:
+
+- **Module:** Klausurtermin, Datenqualität, Lernplan-Vorschau, Themen mit Belegen, Dokumente. Lernintensitäten lassen sich korrigieren.
+- **Fehlende Lerninhalte:** Was UniMathe für die untersuchten Module noch fehlt, nach Priorität, mit Vorschlägen. Status und Notizen bleiben bei neuen Läufen erhalten. Dieselben Daten liegen in `reports/content_roadmap.md`, `content_roadmap.json` und `content_gaps.csv`.
+- **Prüfungskalender:** Liste, Monatsansicht und Übersicht nach Woche. Termine lassen sich korrigieren, jede Änderung wird protokolliert.
+
+Hat sich die App geändert, liest `./research app sync` ihre Inhalte neu ein (nur lesend) und berechnet die Lücken neu. Neue Kapitel werden gemeldet und in `catalog/topics.txt` einem Thema zugeordnet.
 
 ## Eigene Unterlagen einbringen
 
@@ -48,12 +55,7 @@ mkdir -p tessdata && for l in deu eng osd; do curl -fsSL -o tessdata/$l.trainedd
 ./research doctor
 ```
 
-Der Themenkatalog entsteht aus der App und `catalog/topics.txt`:
-
-```bash
-.venv/bin/python scripts/build_app_catalog.py
-.venv/bin/python scripts/build_math_catalog.py
-```
+Der Themenkatalog entsteht aus der App und `catalog/topics.txt` mit `./research app sync`.
 
 ## Sicherung
 

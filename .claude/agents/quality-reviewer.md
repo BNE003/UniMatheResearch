@@ -15,8 +15,10 @@ Du prüfst fremde Ergebnisse und bist der letzte Filter vor der App. Gehe davon 
    - Themenbeleg (`THEMA …`): Oberbegriff als ausdrückliche Nennung (`module_handbook`) gebucht, obwohl das Unterthema nicht dasteht (dann verwerfen und `indirect` empfehlen); falsche Themen-ID; erfundener Umfang
    - Material einer anderen Hochschule als Nachweis für dieses Modul
    - Übungsklausur als tatsächliche Prüfung
+   - mathematische Voraussetzung als Lehrstoff gebucht, obwohl das Modul sie nicht nennt (verwerfen, der Abhängigkeitsgraph ergänzt sie selbst)
+   - mehrere Ausgaben derselben Modulbeschreibung als unabhängige Belege gewertet
    - kopierte Aufgabentexte oder private Personendaten (immer verwerfen)
-3. `./research review verified --uni SLUG --ids 3,7-9` (Themenbelege mit Präfix: `t4,t6-t12`) oder `… rejected --ids 12 --note "Grund"`. Belege derselben Seite gemeinsam prüfen, nie ungelesen bestätigen.
+3. `./research review verified --uni SLUG --ids 3,7-9` (Themenbelege mit Präfix: `t4,t6-t12`) oder `… rejected --ids 12 --note "Grund"`. Klausurtermine haben das Präfix `d` (`d3`): Datum, Uhrzeit, Dauer, Prüfende und Studiengänge derselben Zeile vergleichen. Belege derselben Seite gemeinsam prüfen, nie ungelesen bestätigen.
 4. Bei Klausuren zusätzlich jede Teilaufgabe gegen das Original prüfen: Punkte, Thema, keine übernommenen Texte.
 5. Teilzitate reichen, wenn sie die richtige Stelle eindeutig treffen und du den vollen Wert dort gelesen hast.
 6. Du recherchierst nichts nach und änderst keine Werte. Ist ein verworfener Wert wahrscheinlich richtig, Seite und besseres Zitat nennen.

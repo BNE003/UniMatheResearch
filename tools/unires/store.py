@@ -11,7 +11,7 @@ from .db import SCOPE, TABLES, dumps, log, now, rows, tx
 from .extract import load_text
 from .fetch import add_source
 from .models import KINDS, Payload
-from .textutil import person_key, quote_in_text, semester_key, slugify
+from .textutil import person_key, quote_in_text, semester_key, slugify, title_key
 
 # Reihenfolge: Aufgaben höheren Rangs starten erst, wenn niedrigere fertig sind.
 PHASES = {"overview": 0, "documents": 1, "professors": 1, "materials": 2, "exams": 2, "review": 3}
@@ -29,7 +29,7 @@ MODULE_STATUS = ["pending", "researching", "documents_found", "downloading", "an
 LEASE_MIN = 45
 MAX_ATTEMPTS = 3
 REQUIRED = {"university": {"name"}, "program": {"name", "degree"}, "regulation": {"title"}, "module": {"name"},
-            "module_version": {"version"}, "lecturer": {"name"}, "offering": {"semester"}, "exam": {"title", "exam_type"}}
+            "module_version": {"version"}, "lecturer": {"name"}, "offering": {"semester"}, "exam": {"title", "exam_type"}, "exam_date": {"title", "semester", "status"}}
 NUMERIC = {"ects", "sws", "workload_h", "exam_duration_min", "duration_min", "points", "duration_semesters"}
 
 
@@ -80,13 +80,6 @@ def add_university(con, name, **f) -> dict:
 
 # --- Auflösen von Modulen und Personen --------------------------------------
 
-_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
-
-
-def title_key(s: str | None) -> str:
-    return "-".join(_ROMAN.get(p, p) for p in slugify(s or "").split("-"))
-
-
 def find_module(con, uni_id: int, ref: str) -> dict:
     k = title_key(ref)
     ms = rows(con, "SELECT * FROM modules WHERE university_id=?", (uni_id,))
@@ -116,6 +109,11 @@ def catalog() -> dict[str, dict]:
     if not p.exists():
         raise UserError("catalog/mathematics_topics.json fehlt. Erzeugen mit scripts/build_math_catalog.py")
     return {t["id"]: t for t in json.loads(p.read_text(encoding="utf-8"))["subtopics"]}
+
+
+@lru_cache(maxsize=1)
+def app_topics() -> dict[str, dict]:
+    return {t["id"]: t for t in json.loads((config.CATALOG / "unimathe_topics.json").read_text(encoding="utf-8"))["topics"]}
 
 
 # --- Belege ----------------------------------------------------------------
@@ -264,6 +262,9 @@ def _store(con, uni: dict, rec, checked, warnings) -> dict:
         return {"type": typ, "label": rec.description[:60], "action": rec.status}
     if typ == "topics":
         return _store_topics(con, uid, rec, checked)
+    if typ == "exam_date":
+        from .exam_dates import from_record
+        return from_record(con, uni, rec, checked)
     if typ == "university":
         label, unique = uni["slug"], {"slug": uni["slug"]}
         if "aliases" in d:
@@ -370,6 +371,10 @@ def review(con, ids: list[str], verdict: str, note: str | None) -> dict:
     cleared = []
     with tx(con):
         for i in ids:
+            if i.startswith("d"):
+                if not con.execute("UPDATE exam_dates SET review=?,review_note=?,updated_at=? WHERE id=?", (verdict, note, now(), int(i[1:]))).rowcount:
+                    raise UserError(f"Termin {i} existiert nicht")
+                continue
             table = "topic_evidence" if i.startswith("t") else "evidence"
             ev = con.execute(f"SELECT * FROM {table} WHERE id=?", (int(i.lstrip("t")),)).fetchone()
             if ev is None:
@@ -543,4 +548,7 @@ def open_evidence(con, uni_id: int) -> list[dict]:
     b = [{**t, "ref": f"t{t['id']}", "label": f"THEMA {t['topic_id']} | {t['module']} | {t['kind']}"
           + (f" | {t['lecturer']}" if t["lecturer"] else "") + (f" | Umfang {t['emphasis']}" if t["emphasis"] else "")}
          for t in topic_evidence(con, uni_id) if t["review"] == "open"]
-    return a + b
+    d = [{**dict(r), "ref": f"d{r['id']}", "label": f"TERMIN {r['title']} {r['date'] or 'ohne Datum'} {r['start_time'] or ''} | {r['review_note'] or ''}"} for r in con.execute(
+        "SELECT e.id,e.title,e.date,e.start_time,e.review_note,e.semester,x.source_id,x.page,x.quote,x.quote_check,s.url FROM exam_dates e JOIN exam_date_sources x ON x.exam_date_id=e.id JOIN sources s ON s.id=x.source_id "
+        "WHERE e.university_id=? AND e.review='open' GROUP BY e.id", (uni_id,))]
+    return a + b + d

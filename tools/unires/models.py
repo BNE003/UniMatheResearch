@@ -199,6 +199,36 @@ class Topics(Strict):
     items: list[TopicItem] = Field(min_length=1)
 
 
+class ExamDate(Record):
+    """Ein Prüfungstermin. Unbekanntes weglassen, nie aus früheren Semestern schließen. Gemeinsame Klausur mehrerer Studiengänge: EIN Eintrag."""
+    type: Literal["exam_date"]
+    title: str = Field(min_length=3, description="Bezeichnung laut Prüfungsplan")
+    code: str | None = Field(None, description="Modul- oder Fachnummer laut Plan")
+    semester: str
+    date: str | None = Field(None, pattern=r"^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$", description="JJJJ-MM-TT")
+    start_time: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="Ortszeit HH:MM")
+    end_time: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    duration_min: int | None = Field(None, ge=10, le=480)
+    exam_form: str | None = None
+    attempt: Literal["first", "retake"] | None = Field(None, description="Nur wenn die Quelle es ausdrücklich sagt")
+    aids: str | None = None
+    room: str | None = None
+    registration_deadline: str | None = Field(None, pattern=r"^20\d\d-\d\d-\d\d$")
+    programs: list[str] | None = None
+    examiners: list[str] | None = None
+    second_examiners: list[str] | None = None
+    regulation: str | None = None
+    faculty: str | None = None
+    published: str | None = Field(None, pattern=r"^20\d\d-\d\d-\d\d$", description="Stand des Plans")
+    status: Literal["confirmed", "provisional", "postponed", "cancelled", "not_published", "not_public"] = "confirmed"
+
+    @model_validator(mode="after")
+    def _date_needed(self):
+        if self.date is None and self.status in ("confirmed", "provisional"):
+            raise ValueError("Ohne Datum nur Status not_published, not_public, postponed oder cancelled")
+        return self
+
+
 class Conflict(Strict):
     type: Literal["conflict"]
     description: str = Field(min_length=20)
@@ -213,4 +243,4 @@ class Payload(Strict):
 
 
 KINDS = {"university": University, "program": Program, "regulation": Regulation, "module": Module, "module_version": ModuleVersion,
-         "lecturer": Lecturer, "offering": Offering, "exam": Exam, "topics": Topics, "conflict": Conflict}
+         "lecturer": Lecturer, "offering": Offering, "exam": Exam, "topics": Topics, "exam_date": ExamDate, "conflict": Conflict}
