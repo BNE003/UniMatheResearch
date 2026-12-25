@@ -159,7 +159,7 @@ def read_plan(src: dict) -> dict:
     prov = bool(re.search(r"vorläufig|entwurf|unverbindlich", text, re.I))
     highlight = bool(re.search(r"(änderung|anpassung)\w*[^.\n]{0,40}(gelb|markiert|farbig)", text, re.I))
     out, total, cols, width = [], 0, None, 0
-    if blocks := organizer_rows(pages, "provisional" if prov else "confirmed"):
+    if blocks := session_rows(path, pages, "confirmed") or organizer_rows(pages, "provisional" if prov else "confirmed") or numbered_rows(pages, "provisional" if prov else "confirmed"):
         return {"listings": blocks, "total": len(blocks), "published": published(pages) or src["published"]}
     for page, above, body, lit in (_pdf_tables if path.suffix == ".pdf" else _html_tables)(path):
         for i, row in enumerate(body):
@@ -256,6 +256,62 @@ def organizer_rows(pages: list[dict], status: str) -> list[dict]:
         else:
             merged[k] = r
     return list(merged.values())
+
+
+_NUMBERED = re.compile(r"^(?:\d{1,3} \d\d(?P<prog>[A-Z]{3})\S*?\(\w+\)(?: ?(?P=prog))?|(?P<short>[A-Z]{3})(?= \d{4} [A-Z]\d{3}))(?: [A-Z]{2,3}(?= (?:\d{4}|[A-Z]\d{3})\b))?(?: \d{4})?(?: [A-Z]\d{3}(?:\.\d+)?)?(?P<title> .*?)? (?:PF|WP)(?: \d)? (?P<form>P[A-Z]) (?P<who>.+?) (?P<date>\d\d\.\d\d\.20\d\d) (?P<time>\d\d:\d\d) (?P<min>\d{2,3})\b")
+
+
+def numbered_rows(pages: list[dict], status: str) -> list[dict]:
+    """HTWK Leipzig: eine Textzeile je Studiengang und Prüfung, „83 19EIB1011(N021) EIB N021 Mathematik I PF 1 PK Prof. … 25.02.2027 08:30 120“."""
+    out, total = {}, 0
+    for p in pages:
+        ln = [re.sub(r"\s+", " ", x).strip() for x in p["text"].splitlines() if x.strip()]
+        for i, x in enumerate(ln):
+            if not (m := _NUMBERED.match(x)):
+                continue
+            total += 1
+            title = (m["title"] or "").strip()
+            if not title and 0 < i < len(ln) - 1 and not re.search(r"\d\d\.\d\d\.", ln[i - 1] + ln[i + 1]):  # umbrochener Titel: eine Hälfte darüber, eine darunter, rechts jeweils Räume
+                title = " ".join(re.split(r" (?=[A-Z]+_?[A-Z]*\d{3}|H,)", ln[k])[0] for k in (i - 1, i + 1))
+            who = [re.sub(r"^(?:(?:Prof|Dr|Dipl|Ing|rer|nat|habil)\.?(?:-\w+\.?)* ?)+", "", w).strip() for w in re.split(r"(?<=[a-zäöüß]) (?=(?:Prof|Dr|Dipl)\.)", m["who"])]
+            day = parse_date(m["date"])
+            r = out.setdefault((day, m["time"], title), {k: None for k in FACTS} | {
+                "title": title, "date": day, "start_time": m["time"], "duration_min": int(m["min"]) if 30 <= int(m["min"]) <= 300 else None, "second_examiners": [], "exam_form": "Klausur",
+                "examiners": [], "programs": [], "tags": [], "status": status, "page": p["page"], "quote": x[:300], "attempt": None, "heading": None, "weekday": None, "notes": None, "agrees": True})
+            r["examiners"] += [w for w in who[:1] if w not in r["examiners"]]
+            r["second_examiners"] += [w for w in who[1:] if w not in r["second_examiners"]]
+            prog = m["prog"] or m["short"]
+            r["programs"] += [prog] * (prog not in r["programs"])
+    return list(out.values()) if total >= 3 else []
+
+
+def session_rows(path, pages: list[dict], status: str) -> list[dict]:
+    """Suchmaske der HTW Dresden: Datum ohne Jahr, das Jahr nennt die Überschrift „Prüfungsabschnitt 01.02.-20.02.2027“.
+    Liegt ein Tag außerhalb dieses Abschnitts, bleibt er weg. Eine Zeile je Jahrgang, dieselbe Prüfung zählt einmal."""
+    text = _clean(" ".join(p["text"] for p in pages))
+    if path.suffix == ".pdf" or not (m := re.search(r"Prüfungsabschnitt (\d\d)\.(\d\d)\.\s?-\s?(\d\d)\.(\d\d)\.(20\d\d)", text)):
+        return []
+    first, last = f"{m[5]}-{m[2]}-{m[1]}", f"{m[5]}-{m[4]}-{m[3]}"
+    found = {}
+    for _, _, body, _ in _html_tables(path):
+        for row in body:
+            c = [_clean(x) for x in row]
+            if len(c) < 8 or not (d := re.fullmatch(r"(\d\d)\.(\d\d)\.", c[2])) or not (h := re.fullmatch(r"(\d\d):(\d\d) - (\d\d):(\d\d)", c[3])) or not c[1].startswith("SP"):
+                continue
+            day, code, title = f"{m[5]}-{d[2]}-{d[1]}", *(c[0].split(" ", 1) if re.match(r"[A-Z]\d{3}\w? ", c[0]) else ("", c[0]))
+            if not first <= day <= last:
+                continue
+            minutes = int(h[3]) * 60 + int(h[4]) - int(h[1]) * 60 - int(h[2])
+            quote = _clean(" ".join(c[:4]))
+            r = found.setdefault((day, h[1], h[2], code, title), {
+                "date": day, "start_time": f"{h[1]}:{h[2]}", "duration_min": minutes, "title": title, "code": code or None, "exam_form": "schriftlich", "room": c[4] or None,
+                "aids": None, "examiners": re.findall(r"(?:Prof\. |Dr\. )*[A-ZÄÖÜ]\. ?(?:[A-Z]\. ?)?[A-ZÄÖÜ][\w-]+", c[5]), "second_examiners": [], "weekday": None, "programs": [], "heading": None, "page": 1,
+                "aids_note": None, "notes": f"Jahr laut Überschrift: {m[0]}", "status": status, "attempt": "retake", "quote": quote, "agrees": quote in text})
+            if "N/W" not in c[1]:
+                r["attempt"] = None
+            for name in re.findall(r"[A-Z]\d\d - ([^(#]+?) \(", " ".join(c[6:])):
+                r["programs"] += [name] * (name not in r["programs"])
+    return list(found.values())
 
 
 def text_rows(pages: list[dict], status: str) -> list[dict]:
@@ -396,6 +452,8 @@ def _tokens(s: str | None) -> set[str]:
 def _series(url: str) -> str:
     if "/organizer/" in url:  # THM: je Fachbereich eine eigene Liste, auf mehrere Seiten verteilt
         return url.split("/organizer/", 1)[1]
+    if m := re.search(r"[?&]studiengang=(\w+)", url):  # HTW Dresden: je Studiengang ein eigener Plan
+        return f"studiengang{m[1]}"
     name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
     part = re.search(r"(?:phase|teil|block)[-_ ]*(\d)", name)  # „Phase 1“ und „Phase 2“ ergänzen sich, keine ersetzt die andere
     return re.sub(r"[^a-z]+", "", name) + (part[1] if part else "")
@@ -416,6 +474,10 @@ def _pairs(listings, events, sid, series):
                 continue
             progs, exs = bool(set(r["programs"]) & e["programs"]), bool({slugify(x) for x in r["examiners"]} & e["examiners"])
             room, same = bool(_tokens(r["room"]) & _tokens(e["room"])), (e["date"], e["start_time"]) == (r["date"], r["start_time"])
+            if same:  # „J. Merker“ im Plan, „Jochen Merker“ im Handbuch
+                exs = exs or bool({slugify(x.split()[-1]) for x in r["examiners"] if x.split()} & e["examiners"])
+            elif r.get("code") and e.get("code") and not {slugify(x) for x in r["code"].split(", ")} & {slugify(x) for x in e["code"].split(", ")}:
+                continue  # gleicher Titel, andere Modulnummer: andere Prüfung, keine Verschiebung (HTW Dresden)
             if not same and (e["attempt"] == "retake") != (r.get("attempt") == "retake"):
                 continue  # Wiederholungsklausur ist eine eigene Prüfung, keine Verschiebung
             own = sid in e["sources"] or series in e["series"]
@@ -496,9 +558,11 @@ def _update(con, e: dict, r: dict, sid: int, series: str, stand, checked, review
     diff = {k: r.get(k) for k in CORE if r.get(k) and e[k] and str(r[k]) != str(e[k])}
     if not own and "room" in diff and _tokens(r["room"]) & _tokens(e["room"]):
         diff.pop("room")  # anderer Plan nennt nur einen Teil der Räume
-    fill = {k: r[k] for k in FACTS if r.get(k) and not e[k] and k not in locked}
+    fill = {k: r[k] for k in FACTS if r.get(k) and not e[k] and k not in locked and not (k == "attempt" and r.get("code") and r["code"] != e["code"])}
     result = "merged" if first else "unchanged"
     new = dict(fill)
+    if e["attempt"] == "retake" and not r.get("attempt") and r["quote"].startswith(f"{r.get('code')} ") and "attempt" not in locked:
+        new["attempt"] = None  # HTW Dresden: ein anderer Studiengang schreibt denselben Termin regulär
     if diff and newer:
         for k, v in diff.items():
             if k not in locked:
@@ -592,6 +656,10 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
             r["programs"] = [own[0]] if own and own[0] else [x for x in r["programs"] if not re.fullmatch(r"ancode|lps|st?po|mp|po", x, re.I)]
         names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}
         keep = [r for r in plan["listings"] if title_key(r["title"]) in names or MATH.search(r["title"])]
+        if not semester and (m := re.search(r"WiSe_?(20\d\d)[-_](?:20)?(\d\d)", s["url"])):
+            semester = f"WiSe {m[1]}/{m[2]}"
+        if not semester and (m := re.search(r"Prüfungsabschnitt \d\d\.0[1-3]\.\s?-\s?\d\d\.0[1-3]\.(20\d\d)", " ".join(p["text"] for p in load_text(s["text_path"])[:1]))):
+            semester = f"WiSe {int(m[1]) - 1}/{m[1][2:]}"  # HTW Dresden
         res = {"source": s["id"], "semester": semester, "rows": plan["total"], "math": len(keep), "published": plan["published"]}
         if not plan["total"]:
             res["hint"] = "Keine Tabelle erkannt. Termine mit './research save' (type exam_date) erfassen"

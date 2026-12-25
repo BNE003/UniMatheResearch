@@ -704,5 +704,53 @@ class LogoTests(unittest.TestCase):
             self.assertTrue((Path(d) / "out/logos/a.png").exists())
 
 
+class PackageEightTests(Base):
+    def test_numbered_rows_leipzig(self):
+        from unires.exam_dates import numbered_rows
+        text = """1 20INB1401(N662) INB 1401 N662.3 Mathematik für Informatiker I PF PC Prof. Dr. M. Muster Dr. K. Beispiel 19.02.2027 08:00 120 LI106-L 05.02.2027
+2 20MIB1050(N662) MIB 1050 N662 Mathematik für Informatiker I PF PK Prof. Dr. M. Muster 19.02.2027 08:00 120 LI107-L 05.02.2027
+Mathematik und Informatik für N101-S
+72 20BIB1101(N476)BIB N476.2 PF PK Prof. Dr. P. Muster Prof. Dr. A. Beispiel 23.02.2027 10:30 120 09.02.2027
+Bauingenieure I N102-S"""
+        a, b = numbered_rows([{"page": 1, "text": text}], "confirmed")
+        self.assertEqual((a["title"], a["date"], a["start_time"], a["duration_min"], a["examiners"], a["second_examiners"], a["programs"]),
+                         ("Mathematik für Informatiker I", "2027-02-19", "08:00", 120, ["M. Muster"], ["K. Beispiel"], ["INB", "MIB"]))
+        self.assertEqual((b["title"], b["programs"]), ("Mathematik und Informatik für Bauingenieure I", ["BIB"]))
+
+    def test_session_rows_dresden(self):
+        """Das Jahr steht nur in der Überschrift. Tage außerhalb des Abschnitts werden nicht geraten, sondern weggelassen."""
+        from unires.exam_dates import session_rows
+        row = lambda *c: "<tr>" + "".join(f"<td>{x}</td>" for x in c) + "</tr>"
+        rows_ = [("I180 Mathematik I", "SP N/W", "01.02.", "14:30 - 17:00", "S 1", "Prof. F. Muster", "I41 - Informatik (Diplom) ##", ""), ("I180 Mathematik I", "SP", "01.02.", "14:30 - 17:00", "S 1", "Prof. F. Muster", "I41 - Informatik (Bachelor) ##", ""),
+                 ("I280 Mathematik II", "SP N/W", "01.03.", "08:00 - 10:30", "S 1", "Prof. F. Muster", "", "")]
+        text = "Prüfungsplan (Prüfungsabschnitt 01.02.-20.02.2027) " + " ".join(" ".join(r) for r in rows_)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "plan.html"
+            f.write_text("<meta charset='utf-8'><table>" + "".join(row(*r) for r in rows_) + "</table>", encoding="utf-8")
+            r, = session_rows(f, [{"page": 1, "text": text}], "confirmed")
+        self.assertEqual((r["title"], r["code"], r["date"], r["duration_min"], r["attempt"], r["programs"], r["agrees"]), ("Mathematik I", "I180", "2027-02-01", 150, None, ["Informatik"], True))
+
+    def test_same_title_other_code_is_no_postponement(self):
+        from unires.exam_dates import _pairs, _series
+        e = {"id": 1, "title": "Mathematik 1", "code": "I945", "date": "2027-02-04", "start_time": "08:00", "room": None, "attempt": None, "programs": {"X"}, "examiners": set(), "sources": {1}, "series": set()}
+        r = {"title": "Mathematik 1", "code": "I950", "date": "2027-02-17", "start_time": "08:00", "room": None, "attempt": None, "programs": ["X"], "examiners": []}
+        self.assertEqual(_pairs([r], [e], 1, "a"), [])
+        self.assertEqual(len(_pairs([r | {"code": "I945"}], [e], 1, "a")), 1)
+        self.assertNotEqual(_series("https://example.org/plan?studiengang=041"), _series("https://example.org/plan?studiengang=051"))
+
+    def test_titles_of_new_handbooks(self):
+        lines = lambda *ls: [(1, str(x)) for x in ls]
+        self.assertTrue(harvest._item(lines("1. Funktionen", "2. Lineare Algebra"), 1))
+        self.assertFalse(harvest._item(lines("Modulübersicht", "2. Lineare Algebra"), 1))
+        self.assertTrue(harvest._overview(lines("2.4   Physik", "2.5   Mathematik 2"), 1))
+        self.assertFalse(harvest._overview(lines("Bachelorstudiengang", "2.5   Mathematik 2", "Semester"), 1))
+
+    def test_credits_and_lecturers_in_columns(self):
+        self.assertEqual(harvest._ects([(1, "    180 h        6       AIN1, KIR1       Jedes Semester")])[0], 6)
+        self.assertEqual(harvest._ects([(1, "ECTS-Leistungspunkte und Benotung   5.0")])[0], 5)
+        seg = [(1, "   Dozent(in)          Titel der Lehrveranstaltung      SWS"), (1, "Prof. Dr.-Ing. Muster,         Mathematik 2      4"), (1, "Dipl.-Math. Beispiel"), (1, "          14")]
+        self.assertEqual([x[1] for x in harvest._people(seg, r"dozent\S*")[1]], ["Muster", "Beispiel"])
+
+
 if __name__ == "__main__":
     unittest.main()

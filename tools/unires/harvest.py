@@ -90,6 +90,28 @@ def _lines(text_path):
             sub = re.sub(r"^\s*Untertitel\s+", "", lines[i + 1][1]).strip()
             use = not TITLE.search(m[1]) or re.fullmatch(r"Mathematik \d", sub)
             lines[i] = (page, _titled(sub, lines[i + 1][1]) if use and TITLE.search(sub) else _titled(m[1], ln))
+        elif i + 2 < len(lines) and lines[i + 2][1].strip() == "Allgemeine Informationen zum Modul" and ln.strip().isupper():  # Osnabrück: Titel in Großbuchstaben, englischer Titel darunter
+            small = " ".join(w.replace("/", " und ") if "/" in w else w if re.fullmatch(r"[IVX\d]+|TI|MI|KI|BWL", w) else w.lower() if w in ("FÜR", "UND", "DER", "DIE", "IN", "MIT", "ZUR") else "-".join(x.capitalize() for x in w.split("-")) for w in ln.split())
+            lines[i], lines[i + 1] = (page, _titled(small, ln)), (lines[i + 1][0], "")
+        elif (m := re.match(r"\s*Modul\s{10,}(\S.*)", ln)) and any(re.match(r"\s*Modulnummer\s", x) for _, x in lines[i + 1:i + 5]):  # HTW Dresden
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.fullmatch(r"\s*[A-Z]{2,4}-(?:B )?\d\d: (\S.*?)\s*", ln)) and any(re.match(r"\s*(Empfohlene|Vorkenntnisse|Lehrform)\b", x) for _, x in lines[i + 1:i + 4]):  # Offenburg
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul\s+([A-ZÄÖÜ][^/]+?) / [A-Z]", ln)) and i + 1 < len(lines) and re.match(r"\s*Modul-Koordination\s", lines[i + 1][1]):  # Konstanz: „Mathematik I / Mathematics I“
+            lines[i] = (page, _titled(m[1], ln))
+            row = next((k for k in range(i + 5, min(i + 90, len(lines))) if re.match(rf"\s*{re.escape(m[1])} /", lines[k][1])), None)
+            if row:  # der Tabellenkopf „Lehrinhalt“ steht rechts außen und oft auf der Seite davor
+                lines[row] = (lines[row][0], "Inhalt")
+        elif re.fullmatch(r"\s*Modulname\s{5,}Nummer", ln):  # Jade: Titel über mehrere Zeilen, rechts die Nummer
+            part = []
+            for _, x in lines[i + 1:i + 5]:
+                if re.match(r"\s*(\(|Modulverantwort)", x):
+                    break
+                part.append(re.sub(r"\s{5,}\d+$|^\s{30,}\d+$", "", x).strip())
+            if name := " ".join(x for x in part if x):
+                k = next(k for k in range(i + 1, i + 5) if lines[k][1].strip() and re.sub(r"\s{5,}\d+$|^\s{30,}\d+$", "", lines[k][1]).strip())
+                lines[k] = (page, _titled(name.split(",")[0], lines[k][1]))
+    lines = [x for x in lines if x[1]]
     # Webseite mit einem Block je Veranstaltung: Titel, darunter allein „Inhalte“, dann „Kontaktzeit“ (RPTU)
     if len(hit := [i for i, (_, ln) in enumerate(lines[:-1]) if re.fullmatch(r"\s*Inhalte?\s*", lines[i + 1][1]) and any(re.fullmatch(r"\s*Kontaktzeit\s*", x) for _, x in lines[i + 2:i + 60])]) >= 5:
         for i in hit:
@@ -160,6 +182,11 @@ def _ects(seg):
     for page, ln in seg[:3]:
         if m := re.search(r"\s{10}(\d{1,2}) C$", ln):  # „Georg-August-Universität Göttingen      9 C“
             return float(m[1]), page, _squash(ln)[:200]
+    for page, ln in seg[:15]:
+        if m := re.match(r"\d{2,3} (?:Std\.|h)\s{3,}(\d{1,2})\s{3,}(?:\d\b|[A-Z]{2,4}\d)", ln.strip()):  # Furtwangen: Workload, Credits, Studiensemester
+            return float(m[1]), page, _squash(ln)[:200]
+        if m := re.match(r"ECTS-Leistungspunkte und Benotung\s+(\d{1,2}(?:\.5)?)", ln.strip()):  # Osnabrück
+            return float(m[1]), page, _squash(ln)[:200]
     for i, (page, ln) in enumerate(seg[:60]):
         if m := re.search(r"SWS\s*/\s*ECTS\s+\d*\s*/\s*(\d{1,2}(?:[.,]5)?)", ln):  # „SWS / ECTS   3 / 5,0“
             return float(m[1].replace(",", ".")), page, _squash(ln)[:200]
@@ -185,6 +212,14 @@ def _ects(seg):
 
 
 def _people(seg, label):
+    if "dozent" in label and (k := next((k for k, (_, ln) in enumerate(seg) if re.match(r"\s*Dozent\(in\)\s{5,}Titel der Lehrveranstaltung", ln)), None)) is not None:  # Jade
+        names = []
+        for page, ln in seg[k + 1:k + 5]:
+            if not (m := re.match(r"\s{0,4}((?:Prof\. |Dr\.|Dipl\.)[\w.\- ]*?)\s?([A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?),?(?:\s{3,}|$)", ln)):
+                break
+            names.append(("", m[2], _squash(m[0]).strip(" ,")))
+        if names:
+            return seg[k + 1][0], names
     seg = [x for x in seg if x[0] <= seg[0][0] + (3 if seg[0][1].startswith("Titel des Moduls: ") else 1)]  # weiter hinten steht schon das nächste Modul
     for i, (page, ln) in enumerate(seg):
         if not (m := re.search(label, ln, re.I)):
@@ -197,6 +232,12 @@ def _people(seg, label):
             return page, [("" if ti.startswith("Professor") else ti, f"{vor} {nach}", f"{nach}, {vor}, {ti}") for nach, vor, ti in back]
         if i and re.match(r"\s*(modul-?|modulverant-?|verant-?)\s{2,}", seg[i - 1][1], re.I):  # Beschriftung umbrochen, der Name steht in der Zeile darüber
             tail = [re.sub(r"^\s*\S+", "", seg[i - 1][1])] + tail
+        if not rest.strip(" :") and len(tail) > 1 and (m := re.fullmatch(r"\s*([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w-]+)?), ([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w.-]*)?)\s*", tail[1])):  # „Morisse, Karsten“ allein in der Zeile (Osnabrück)
+            return seg[i + 1][0], [("", f"{m[2]} {m[1]}", m[0].strip())]
+        if re.fullmatch(r"\s*[A-Z]\. [A-ZÄÖÜ][\w-]+(?: / [A-Z]\. [A-ZÄÖÜ][\w-]+)*", rest):  # „I. Schiering / P. Riegler“ (Ostfalia)
+            return page, [("", n, n) for n in rest.strip().split(" / ")]
+        if re.match(r"\s*Modul-Koordination\s", ln) and len(tail) > 1 and (m := re.match(r"\s*((?:Prof\. )?(?:Dr\. )?([A-Z]\. [A-ZÄÖÜ][\w-]+)(?:(?:, | / |/)[A-Z]\. [A-ZÄÖÜ][\w-]+)*)\s{2,}", tail[1])):  # Konstanz: Name in der Spalte darunter
+            return seg[i + 1][0], [("", n, n) for n in re.findall(r"[A-Z]\. [A-ZÄÖÜ][\w-]+", m[1])]
         for k, t in enumerate(tail):
             hits = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(t)]
             plain = re.match(r"^\s*((?:[A-ZÄÖÜ](?:[\w-]+|\.) )(?:[A-Z]\. )?[A-ZÄÖÜ][\w-]+)\s*(?:\(|$)", t)
@@ -213,7 +254,7 @@ def _people(seg, label):
             found += hits
         found = [(x[0], *(re.sub(r"^Dr\.? |,? Ph\.? ?D?\.?$", "", y) for y in x[1:])) for x in found]
         found = [(x[0], re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[1]), re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[2])) for x in found]
-        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen)\b", x[1])]
+        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen|Fachbereich|Lernen|Lehrveranstaltung)\b", x[1])]
         if not found and i:  # mittig gesetzte Beschriftung: Name in der Zeile darüber
             found = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(seg[i - 1][1])]
         if found:
@@ -267,7 +308,7 @@ def _full_names(con, uni_id: int, people):
 
 def _duration(seg):
     hits = [(int(m[1]), page, _squash(ln)[:200]) for page, ln in seg if re.search(r"klausur|schriftl|schrp|prüfung|exam", ln, re.I) for m in re.finditer(r"\b(\d{2,3})[ -]*min", ln, re.I) if not re.search(r"\d\s*(-|–|bis)\s*$", ln[:m.start()])]  # „120-180 Min.“ legt nichts fest
-    return hits[0] if len({h[0] for h in hits}) == 1 and 30 <= hits[0][0] <= 240 else None
+    return hits[0] if len({h[0] for h in hits}) == 1 and 30 <= hits[0][0] <= 240 and hits[0][0] % 5 == 0 else None
 
 
 def topics_in(content, name="") -> list[dict]:
@@ -329,6 +370,18 @@ def _loose_title(ln: str) -> str | None:
         if 6 < len(s) <= 75 and s[0].isupper() and s.count("(") == s.count(")") and not re.search(r"\b[a-zäöü]{3,}$|semester|niveau|reife\b|physik\b", s) and LOOSE_TITLE.match(s) and not NOT_TITLE.search(re.sub(r"\b(für|und|der|in|mit)\b", "", s)) and not re.search(r"[.?!=]|\b(im|zur|zum|von|aus|kenntn\w*|vgl)\b", s):
             return s
     return None
+
+
+def _item(lines, i) -> bool:
+    """Zweiter oder späterer Punkt einer Aufzählung „3.  Komplexe Zahlen / 4.  Differentialgleichungen“."""
+    m = re.match(r"\s*([2-9])\.\s", lines[i][1])
+    return bool(m and i and re.match(rf"\s*{int(m[1]) - 1}\.\s", lines[i - 1][1]))
+
+
+def _overview(lines, i) -> bool:
+    """Zeile einer Modulliste „2.4  Physik / 2.5  Mathematik 2 / 2.6  Mechanik“ vor dem eigentlichen Modul (Jade)."""
+    num = r"\s*\d+\.\d+\s+[A-ZÄÖÜ]"
+    return bool(re.match(num, lines[i][1])) and any(0 <= k < len(lines) and re.match(num, lines[k][1]) for k in (i - 1, i + 1))
 
 
 def _required(lines, i) -> bool:
@@ -419,7 +472,7 @@ def _loose(lines, have, inside) -> list[dict]:
         if any(page - m["page"] <= 2 and len(ids & m["ids"]) / len(ids | m["ids"]) >= .6 for m in found.values()):
             continue  # englischer Titel, Veranstaltungszeile oder Fortsetzung desselben Moduls
         found[title_key(name)] = {"ids": ids, "name": name, "head": name, "page": page, "code": None, "topics": topics, "contents": content, "ects": _ects(seg),
-                                  "responsible": _people(seg, r"(modul)?verantwort(ung|liche?\S*)|modulkoordinat\S*|modulbeauftragte\S*|module coordinator"),
+                                  "responsible": _people(seg, r"(modul)?verantwort(ung|liche?\S*)|modulkoordinat\S*|modulbeauftragte\S*|modulpromotor\S*|modul-koordination|module coordinator"),
                                   "lecturers": _people(seg, r"dozent\S*|dozierende\S*|lehrende\S*|lecturers?\b"), "duration": _duration(seg)}
     return list(found.values())
 
@@ -444,7 +497,7 @@ def _read(text_path: str) -> list[dict]:
         elif re.match(r"\s*W?P ?\d+ \S", ln) and re.match(r"\s*[a-zäöü]", nxt) and len(nxt.strip()) < 60:
             lines[i] = (page, f"{ln} {nxt.strip()}")
     only = _labeled(lines)
-    starts = [i for i, (_, ln) in enumerate(lines) if (not only or i in only) and _title(ln) and not ln.endswith("):") and not _required(lines, i)]  # „Analysis (1-dimensional):“ gliedert nur den Inhalt
+    starts = [i for i, (_, ln) in enumerate(lines) if (not only or i in only) and _title(ln) and not ln.endswith("):") and not _required(lines, i) and not _item(lines, i) and not _overview(lines, i)]  # „Analysis (1-dimensional):“ gliedert nur den Inhalt
     for i in starts:
         name = _title(lines[i][1])
         seg = lines[i:i + 130]
@@ -454,11 +507,13 @@ def _read(text_path: str) -> list[dict]:
         cut = next((k - i for k in starts if k > i + 8 and title_key(_title(lines[k][1])) != title_key(name)), len(seg))
         cut = min([cut] + [k - i for k in only if i < k < i + cut])  # sicher gekennzeichneter nächster Titel
         seg = seg[:cut]
+        if re.match(r"\s*\d\.\d+\s{2,}[A-ZÄÖÜ]", lines[i][1]):  # Jade: jedes Modul beginnt mit „2.6  Technische Mechanik“, auch die ohne Mathematik
+            seg = seg[:next((k for k in range(8, len(seg)) if re.match(r"\s*\d\.\d+\s{2,}[A-ZÄÖÜ]", seg[k][1])), len(seg))]
         content = _content(seg)
         m = found.setdefault(title_key(name), {"name": name, "code": (re.search(r"\bPN (\d{4,7})\b|\b([A-Z]{2,4}\d{4,8})\b", lines[i][1]) or [None])[0], "page": lines[i][0], "head": _squash(getattr(lines[i][1], "raw", lines[i][1]))[:200], "topics": [], "contents": []})
         if content and not m["topics"]:
             m |= {"topics": topics_in(content, name), "contents": content, **({"page": lines[i][0], "ects": None, "responsible": None, "lecturers": None, "duration": None} if lines[i][0] > m["page"] + 5 else {})}  # vorher nur in einer Übersicht genannt
-        for key, value in (("ects", _ects([x for x in lines[max(0, i - 2):i + 3] if re.search(r"\d ECTS / \d+ h|\s{10}\d+ C$", x[1])] or seg)), ("responsible", _people(seg, r"(modul)?verantwort(ung|liche?\S*)|modulkoordinat\S*|modulbeauftragte\S*|module coordinator|\bresponsible\b")),
+        for key, value in (("ects", _ects([x for x in lines[max(0, i - 2):i + 3] if re.search(r"\d ECTS / \d+ h|\s{10}\d+ C$", x[1])] or seg)), ("responsible", _people(seg, r"(modul)?verantwort(ung|liche?\S*)|modulkoordinat\S*|modulbeauftragte\S*|modulpromotor\S*|modul-koordination|module coordinator|\bresponsible\b")),
                            ("lecturers", _people(seg, r"dozent\S*|dozierende\S*|lehrende\S*|lecturers?\b|teaching staff")), ("duration", _duration(seg))):
             m[key] = m.get(key) or value
     out = []

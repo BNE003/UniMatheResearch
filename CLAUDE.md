@@ -57,6 +57,7 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `.venv/bin/python -I scripts/batch.py LISTE fetch\|dry\|save` | viele Handbücher auf einmal, Zeile: `slug\|Studiengang\|Abschluss\|Stand\|URL[\|Skip-Muster]` |
 | `scripts/plans.py`, `staff.py`, `toc.py` | ebenso Prüfungspläne, volle Namen der Lehrenden, Themen aus Skriptverzeichnissen. Listen in `progress/*.txt` |
 | `scripts/sheets.py LISTE [save]` | Übungsblätter einer Lehrveranstaltung ohne KI auswerten, Zeile: `slug\|Modul\|Lehrperson\|Semester\|Seite mit Links\|Muster` |
+| `scripts/htwd.py NUMMER…` | Prüfungspläne der HTW Dresden je Studiengang aus der öffentlichen Suchmaske laden, danach `dates extract` |
 | `scripts/logos.py [--dry]` | fehlende Logos von Wikimedia Commons nach `catalog/logos/` laden, mit Lizenzangabe. Fortsetzbar, der Server erlaubt nur wenige Bilder je zehn Minuten |
 | `profiles`, `export [--only-dates]`, `progress`, `dashboard` | Auswertung und Ausgabe. `profiles` rechnet auch die Lücken neu |
 | `report NAME CODE… --uni S` | Bericht `reports/NAME.md`, Bewertung aus `reports/notes/NAME.md` |
