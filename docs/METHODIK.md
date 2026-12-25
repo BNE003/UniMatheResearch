@@ -113,3 +113,13 @@ Ab 7 sehr hoch, ab 5 hoch, ab 3 mittel, sonst niedrig. Ist die Erklärung vorhan
 6. Fehlt eine Prüfung im neueren Plan, ist sie zu klären und nicht automatisch abgesagt.
 7. „Vergangen“ ergibt sich beim Lesen aus dem Datum und wird nie gespeichert.
 8. `exam_dates.json` enthält nur geprüfte, kommende Termine mit sicherem Modulbezug und abgesagte. `dataVersion` steigt nur, wenn sich der Inhalt ändert.
+
+## Auswertung ohne KI
+
+`harvest` und `papers` lesen Dokumente mit festen Wortlisten (`config/handbook_terms.json`, `config/exam_terms.json`).
+
+- **Handbuch:** Ein Modul zählt nur, wenn Titel und mindestens vier typische Felder zusammenstehen. Themen kommen nur aus dem Inhaltsabschnitt. Feste Wendungen mit anderer Bedeutung („Kernel Methods“) sind ausgenommen. Jedes Zitat wird vor dem Speichern im Dokument gesucht.
+- **Gleiche Module:** Derselbe Name mit mindestens 70 % gleichen Themen gilt als ein Modul (50 % bei gleicher verantwortlicher Person), sonst entsteht ein eigenes Modul des Studiengangs.
+- **Klausur:** Die Aufgabenpunkte müssen die Summe auf dem Deckblatt ergeben, sonst wird nichts gespeichert. Hauptthema ist das am häufigsten angesprochene. Gespeichert werden Themen, Punkte und Aufgabentyp in eigenen Worten, als Zitat nur der Fachbegriff.
+- **Klausurtermin:** Der Modulbezug ist nur sicher, wenn neben dem Namen ein zweites Merkmal passt: Modulnummer, Studiengang oder Prüfer.
+- **Grenze:** Die Listen erkennen Formulierungen, keinen Sinn. Deshalb wird je Paket eine Stichprobe von 5 bis 10 % gegen das Original gelesen. Erste Pakete (25.12.2026): 43 von 45 Themen und 16 von 16 Klausuraufgaben richtig.

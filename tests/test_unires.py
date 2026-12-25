@@ -9,7 +9,7 @@ from pathlib import Path
 os.environ["UNIRES_DATA"] = tempfile.mkdtemp(prefix="unires-test-")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from unires import archive, config, db, exam_dates, export, extract, gaps, hunt, origins, profiles, store  # noqa: E402
+from unires import archive, config, db, exam_dates, export, extract, gaps, harvest, hunt, origins, papers, profiles, store  # noqa: E402
 from unires.fetch import _is_roster, add_source, import_local  # noqa: E402
 from unires.textutil import person_key, quote_in_text, semester_key  # noqa: E402
 from unires.validate import validate  # noqa: E402
@@ -532,6 +532,40 @@ class GapTests(Base):
         self.assertIn("Fourierreihen", (r / "content_roadmap.md").read_text(encoding="utf-8"))
         self.assertTrue(json.loads((r / "content_roadmap.json").read_text(encoding="utf-8"))["gaps"])
         self.assertIn("Fourierreihen", (r / "content_gaps.csv").read_text(encoding="utf-8-sig"))
+
+
+class HarvestTests(unittest.TestCase):
+    """Auswertung ohne KI: Handbuch, Prüfungsplan ohne Tabelle, Klausur."""
+
+    def text(self, *pages):
+        return extract.save_text(f"h{abs(hash(pages))}", [{"page": i, "text": t} for i, t in enumerate(pages, 1)])
+
+    def test_handbook_module_with_topics(self):
+        name = self.text("Mathematik 1 (Lineare Algebra)\nModulverantwortliche    Prof. Dr. Anna Muster\nLeistungspunkte    7 ECTS\nPrüfungsform    Klausur, 90 Min.\nVoraussetzungen    keine\n"
+                         "Inhalte\n• Eigenwerte und Eigenvektoren, Limit theorems\n• Kernel Methods, Decision trees\nLiteratur\nFischer: Determinanten")
+        m, = harvest.read(name)
+        found = {t["topic"] for t in m["topics"] if t["kind"] == "module_handbook"}
+        self.assertEqual((m["name"], m["ects"][0], m["responsible"][1][0][1]), ("Mathematik 1 (Lineare Algebra)", 7, "Anna Muster"))
+        self.assertLessEqual({"eigenvalues", "eigenvectors"}, found)
+        self.assertFalse(found & {"limits_functions", "kernel_image", "trees", "determinant_properties"})  # feste Wendungen und Literatur zählen nicht
+
+    def test_plan_without_table_lines(self):
+        rows = exam_dates.text_rows([{"page": 1, "text": "Mathematik für Wirtschaft     Mittwoch, 10. Februar 2027    14:30-16:00 Uhr   SP   35400   Prof. Dr. Anna Muster\n"
+                                      "Do  11.02.2027  13.00—15.00  WP3  P10  Stochastik   Beispiel  H\nFr  02.04.2027  10.00—12.00  WP1  Numerik  Beispiel   W\nH = Hauptklausur, W = Wiederholungsklausur\nOptimierung   Beispiel   H"}], "confirmed")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"], r["attempt"], r["agrees"]) for r in rows],
+                         [("Mathematik für Wirtschaft", "2027-02-10", "14:30", 90, None, True), ("Stochastik", "2027-02-11", "13:00", 120, None, True), ("Numerik", "2027-04-02", "10:00", 120, "retake", True)])
+        self.assertEqual((rows[0]["examiners"], rows[1]["tags"]), (["Anna Muster"], ["WP3", "P10"]))
+
+    def test_paper_tasks_and_points(self):
+        e = papers.read(self.text("Klausur Statistik\nPrüfer   Muster\nPrüfungsdatum   20. Januar 2022\nBearbeitungszeit:   90 Minuten\nPunkte:   30\nAufgabe  1  2\nPunkte\n",
+                                  "Aufgabe 1    12 Punkte\nBestimmen Sie die Eigenwerte der Matrix.\nAufgabe 2    18 Punkte\nLegen Sie den Betrag nachschüssig zu einem Zinssatz an."))
+        self.assertEqual((e["semester"], e["duration"][0], e["points"][0]), ("WiSe 2021/22", "90", "30"))
+        self.assertEqual([(t["number"], t["points"], t["topics"][0]["topic"]) for t in e["tasks"]], [("1", 12, "eigenvalues"), ("2", 18, "financial_mathematics")])
+
+    def test_vocabulary_uses_known_topics(self):
+        ids = store.topic_ids()
+        self.assertFalse({t for _, t, _ in papers.terms()[0]} - ids)
+        self.assertFalse({t for _, a, b in harvest.vocabulary() for t in (*a, *b)} - ids)
 
 
 class TaskTests(Base):

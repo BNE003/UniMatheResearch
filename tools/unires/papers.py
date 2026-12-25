@@ -1,0 +1,107 @@
+"""Klausuren automatisch auswerten: Kopfdaten, Aufgaben, Punkte und Themen. Ohne KI, ohne Aufgabentext zu speichern."""
+
+import json
+import re
+import unicodedata
+from functools import lru_cache
+
+from . import config
+from .db import tx
+
+MONTHS = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
+TASK = re.compile(r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b(?![ \t]+\d{1,2}[ \t]+\d)[ \t:.]*(?:\(?[ \t]*(?:ca\. ?)?(\d{1,3})(?:[.,]\d)?[ \t]*(?:Punkte?|P\b|Pkt)|[^\n]{0,70}?\(?\b(\d{1,3})[ \t]*(?:Punkte?|Pkt)\b)")
+
+
+@lru_cache(maxsize=1)
+def terms():
+    d = json.loads((config.ROOT / "config" / "exam_terms.json").read_text(encoding="utf-8"))
+    norm = lambda s: unicodedata.normalize("NFKC", s)
+    return [(re.compile(norm(p), re.I), t, label) for p, t, label in d["terms"]], re.compile(d["proof"], re.I), re.compile(d["choice"], re.I)
+
+
+def _semester(day: int, month: int, year: int) -> str:
+    """Prüfungszeitraum: Januar bis März (und Oktober bis Dezember) gehört zum Winter, sonst Sommer."""
+    if month <= 3:
+        return f"WiSe {year - 1}/{year % 100:02d}"
+    return f"WiSe {year}/{(year + 1) % 100:02d}" if month >= 10 else f"SoSe {year}"
+
+
+def tasks(pages: list[dict]) -> list[dict]:
+    """Aufgaben mit Punkten und Themen. Themen sind nach Zahl der Treffer geordnet, das erste ist das Hauptthema."""
+    vocab, proof, choice = terms()
+    marks = [(p["page"], p["text"], m) for p in pages for m in TASK.finditer(p["text"])]
+    whole, pos = "", {}
+    for p in pages:
+        pos[p["page"]] = len(whole)
+        whole += p["text"] + "\n"
+    out = {}
+    for i, (page, _, m) in enumerate(marks):
+        a = pos[page] + m.end()
+        b = pos[marks[i + 1][0]] + marks[i + 1][2].start() if i + 1 < len(marks) else len(whole)
+        text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"-\n\s*(?=[a-zäöü])", "", whole[a:b])))
+        hits = {}
+        for rx, topic, label in vocab:
+            if n := sum(1 for _ in rx.finditer(text)):
+                h = hits.setdefault(topic, [0, [], rx.search(text)[0].strip()])
+                h[0] += n
+                h[1].append(label)
+        n = m[1]
+        if n in out:
+            continue
+        # Werkzeug und Rechengrundlage sind Nebenthemen, wenn die Aufgabe etwas Spezielleres prüft.
+        side = {"math_software", "function_properties", "matrix_operations"}
+        order = sorted(hits, key=lambda t: (t in side and len(hits) > 1, -hits[t][0]))
+        words = {t: h[2] for t, h in hits.items()}
+        out[n] = {"words": words, "number": n, "points": float(m[2] or m[3]), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
+                  "description": "; ".join(dict.fromkeys(lb for t in order[:6] for lb in hits[t][1]))[:290],
+                  "task_types": [k for k, on in (("calculation", True), ("proof", bool(proof.search(text))), ("multiple_choice", bool(choice.search(text)))) if on]}
+    return list(out.values())
+
+
+def read(text_path: str) -> dict:
+    from .extract import load_text
+    pages = load_text(text_path)
+    head = unicodedata.normalize("NFKC", pages[0]["text"])
+    line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
+    d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
+    return {"semester": _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else None, "date": d and d[0],
+            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min"),
+            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
+
+
+def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False) -> str:
+    """Eine Klausur auswerten und speichern. Verworfen wird, was sich nicht selbst bestätigt (Punktsumme, Themen)."""
+    from .store import check_quote, save
+    e = read(src["text_path"])
+    total, pts = sum(t["points"] for t in e["tasks"]), e["points"] and float(e["points"][0])
+    qs = [t for t in e["tasks"] if t["topics"]]
+    lost = [t["number"] for t in e["tasks"] if not t["topics"]]
+    line = f"{src['id']} {src['url'].rsplit('/', 1)[-1]} | {e['semester']} | {len(qs)}/{len(e['tasks'])} Aufgaben | {total:g}/{pts or 0:g} P. | " + " · ".join(f"{t['number']}:" + ",".join(x["topic"] for x in t["topics"] if x["role"] == "main") for t in qs)
+    if not qs:
+        return line + " | NICHT GESPEICHERT: keine Aufgabe erkannt"
+    if pts and abs(total - pts) > 2:
+        return line + " | NICHT GESPEICHERT: Punktsumme passt nicht"
+    if dry:
+        return line
+    name = title or f"Klausur {module}" + (f", {e['date']}" if e["date"] else "")
+    ok = lambda q: q and check_quote(src["text_path"], 1, q)[0] == "passed"
+    ev = [{"fields": [f], "source": src["url"], "page": 1, "quote": q} for f, q in (("semester", e["date"]), ("duration_min", e["duration"] and e["duration"][1]), ("points", e["points"] and e["points"][1]), ("aids", e["aids"] and e["aids"][1][:290]), ("lecturer", e["examiners"] and e["examiners"][1] if lecturer else None)) if ok(q)]
+    seen = {}  # Themenbeleg: nur der Fachbegriff als Zitat, nie der Aufgabentext
+    for t in qs:
+        words = t.pop("words")
+        for x in t["topics"]:
+            if x["role"] == "main" and (hit := check_quote(src["text_path"], t["page"], words[x["topic"]]))[0] == "passed":
+                seen.setdefault(x["topic"], {"topic": x["topic"], "quote": words[x["topic"]][:120], "page": hit[1], "occurrences": 0})["occurrences"] += 1
+    rec = {"type": "exam", "module": module, "title": name, "exam_type": exam_type, "access": "public", "questions": qs, "evidence": ev, "notes": "Automatisch ausgewertet, Aufgaben ohne erkanntes Thema: " + (", ".join(lost) or "keine"),
+           **{k: v for k, v in (("semester", e["semester"]), ("lecturer", lecturer), ("programs", programs), ("duration_min", e["duration"] and int(e["duration"][0])), ("points", pts), ("aids", e["aids"] and e["aids"][0][:200])) if v}}
+    last = con.execute("SELECT COALESCE(MAX(id),0) FROM evidence").fetchone()[0]
+    kind = "past_exam" if exam_type == "past_exam" else "practice_exam"
+    recs = [rec] + ([{"type": "topics", "module": module, "source": src["url"], "kind": kind, "items": list(seen.values()), **({"lecturer": lecturer} if lecturer else {}), **({"semester": e["semester"]} if e["semester"] else {})}] if seen else [])
+    with tx(con):
+        con.execute("DELETE FROM topic_evidence WHERE source_id=? AND review_note LIKE 'automatisch:%'", (src["id"],))
+    save(con, json.dumps({"university": uni["slug"], "records": recs}, ensure_ascii=False))
+    with tx(con):
+        con.execute("UPDATE evidence SET review='verified',review_note='automatisch: Wert steht im Zitat aus dem Deckblatt' WHERE id>? AND source_id=? AND quote_check='passed'", (last, src["id"]))
+        con.execute("UPDATE topic_evidence SET review='verified',review_note='automatisch: Fachbegriff steht in der Klausuraufgabe' WHERE source_id=? AND quote_check='passed' AND review='open'", (src["id"],))
+        con.execute("UPDATE sources SET status='analyzed' WHERE id=?", (src["id"],))
+    return line

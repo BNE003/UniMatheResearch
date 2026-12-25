@@ -274,6 +274,20 @@ def cmd_save(con, a):
     out(save(con, sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8")))
 
 
+def cmd_harvest(con, a):
+    from .harvest import harvest
+    uni = scope(con, a)[0]
+    for ref in a.refs:
+        out("\n".join(harvest(con, uni, _source(con, ref), a.program, a.semester, a.degree, a.dry, a.skip)))
+
+
+def cmd_papers(con, a):
+    from .papers import analyse
+    uni = scope(con, a)[0]
+    for ref in a.refs:
+        out(analyse(con, uni, _source(con, ref), a.module, a.program, a.lecturer, a.type, dry=a.dry))
+
+
 def cmd_schema(con, a):
     from .models import KINDS
     out({"beispiel": EXAMPLE, "felder": {k: {n: (f.description or str(f.annotation)).replace("typing.", "")
@@ -558,6 +572,10 @@ def main() -> None:
     add("text", cmd_text, o("ref"), o("--pages"), o("--grep"), o("--context", type=int, default=2),
         o("--tables", action="store_true"), o("--math", action="store_true", help="nur Seiten mit Mathematikmodulen und erkannte Themen-IDs"), o("--full", action="store_true", help="auch Navigation und Fußzeile"), o("--max-chars", type=int, default=20000), scoped=False)
     from .hunt import ACCESS
+    add("harvest", cmd_harvest, o("refs", nargs="+", help="URL oder ID des Modulhandbuchs"), o("--program", required=True), o("--degree", default="B.Sc."), o("--semester", required=True),
+        o("--skip", help="Module überspringen (Muster)"), o("--dry", action="store_true", help="nur anzeigen"))
+    add("papers", cmd_papers, o("refs", nargs="+", help="URLs oder IDs abgerufener Klausuren"), o("--module", required=True), o("--program", action="append"), o("--lecturer"),
+        o("--type", default="past_exam", choices=["past_exam", "official_practice_exam", "exercise_exam"]), o("--dry", action="store_true"))
     add("search", cmd_search, o("action", choices=["plan", "list", "github", "log", "hook"]), o("query", nargs="?"), o("--module"), o("--mode", choices=["fast", "deep"]), o("--domains", nargs="*"), o("--full", action="store_true"))
     add("find", cmd_find, o("url"), o("--module"), o("--type", choices=list(SOURCE_TYPES), required=True), o("--title"), o("--lecturer"), o("--semester"),
         o("--access", choices=list(ACCESS), default="metadata_only"), o("--note", help="Grund oder ohne Anmeldung sichtbare Angaben"))

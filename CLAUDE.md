@@ -21,6 +21,7 @@ Das GitHub-Repo ist öffentlich: Projektdaten und Dokumente sind per `.gitignore
 **Was** Studierende lernen müssen, **wie intensiv** und **welche Aufgabentypen** drankommen. Aufwand etwa: 40 % Klausuren, Übungsklausuren, Protokolle · 25 % Übungsblätter, Tutorien, Lösungen · 15 % Skripte · 15 % Handbuch und Themen · 5 % Lehrende und Verwaltung. Die Zahl der PDFs ist kein Erfolg, `./research stats` zeigt die Kennzahlen.
 
 **Effizienz geht vor Perfektion.** Ziel sind Hunderte Hochschulen:
+- **Programm vor KI:** Handbücher wertet `harvest` aus, Klausuren `papers`, Prüfungspläne `dates extract`, alles in Sekunden. Gelesen wird nur die Stichprobe und was ein Programm ablehnt. Eine Hochschule braucht so meist keinen Agenten.
 - **Standard ist der Schnellmodus** (`fast` → `exams`). `deep` nur auf ausdrücklichen Wunsch.
 - **Tokens sparen:** Einzelne Lücken (z. B. Klausurtage) löst die Hauptsitzung selbst, ohne Agenten. Landshut ist abgeschlossen, dort nichts mehr recherchieren.
 - Budgets, Suchplattformen und Filter stehen in `config/research.json`. Zwei Suchen ohne Neues: aufhören. Fehlendes vermerken und weiter.
@@ -39,6 +40,8 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `doctor`, `uni add/list/show`, `state` | Umgebung, Hochschulen, Länderlisten |
 | `source add/list/done/skip` | Dokumenten-Warteschlange |
 | `fetch URL… --uni S --type T [--render] [--ocr]` | Abruf mit robots.txt, Wartezeit, Cache, Text/OCR |
+| `harvest ID… --uni S --program P --semester "WiSe 2026/27" [--dry] [--skip=MUSTER]` | Handbuch ohne KI auswerten: Module, ECTS, Verantwortliche, Themen. Erneut ausführbar, Begriffe in `config/handbook_terms.json` |
+| `papers ID… --uni S --module M --lecturer P [--dry]` | Klausuren ohne KI auswerten: Kopfdaten, Aufgaben, Punkte, Themen. Lehnt ab, wenn die Punktsumme nicht passt. Begriffe in `config/exam_terms.json` |
 | `search plan/list/github --uni S [--module M]` | Suchanfragen mit Budget, frühere Suchen und Treffer |
 | `find URL --module M --type T --access A --note …` | Fundstelle ohne Download festhalten |
 | `prune`, `stats` | Verwaltungsdokumente kennzeichnen, Erfolgs- und Effizienzzahlen |

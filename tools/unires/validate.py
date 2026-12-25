@@ -93,7 +93,7 @@ def validate(con, uni: dict) -> dict:
     for x in ent["exam"]:
         qs = rows(con, "SELECT * FROM exam_questions WHERE exam_id=?", (x["id"],))
         total = sum(q["points"] or 0 for q in qs)
-        if x["points"] and qs and all(q["points"] is not None for q in qs) and abs(total - x["points"]) > .5:
+        if x["points"] and qs and all(q["points"] is not None for q in qs) and abs(total - x["points"]) > max(.5, .04 * x["points"]):  # Deckblätter weichen selbst manchmal um 1 bis 2 Punkte ab
             errors.append(f"Klausur {x['title']}: Aufgabenpunkte {total:g} statt {x['points']:g}")
         if not qs and x["access"] == "public":
             warnings.append(f"Klausur {x['title']}: Aufgaben nicht erfasst")

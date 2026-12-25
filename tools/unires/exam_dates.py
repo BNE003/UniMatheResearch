@@ -12,7 +12,7 @@ from . import config
 from .db import dumps, log, now, rows, tx
 from .extract import load_text
 from .store import UserError, check_quote, find_lecturer, override
-from .textutil import norm_text, semester_key, slugify, title_key
+from .textutil import norm_text, person_key, semester_key, slugify, title_key
 
 TZ = "Europe/Berlin"
 STATUS = {"confirmed": "Offiziell bestätigt", "provisional": "Vorläufig veröffentlicht", "changed": "Geändert", "postponed": "Verschoben", "cancelled": "Abgesagt",
@@ -22,7 +22,7 @@ WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 FACTS = ("date", "start_time", "duration_min", "room", "aids", "aids_note", "exam_form", "attempt", "code", "registration_deadline", "end_time", "regulation", "faculty")
 CORE = ("date", "start_time", "duration_min", "aids", "room")  # Änderungen daran sind für Studierende wichtig
 # Nur mathematische Prüfungen speichern, der Rest des Plans wird nicht gebraucht.
-MATH = re.compile(r"mathe|statisti|stochasti|numeri|algebra|analysis\b(?!.*(business|daten|system))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra", re.I)
+MATH = re.compile(r"(?<!studierende der )(?<!stud. der )mathe|statisti|stochasti|numeri|algebra|(?<!textual )analysis\b(?!.*(business|daten|system|\bin fi))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra", re.I)
 _HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$"),
          ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
          ("title", r"fach|modul|prüfung|veranstaltung|bezeichnung")]
@@ -181,7 +181,54 @@ def read_plan(src: dict) -> dict:
             if r["weekday"] and r["weekday"] != weekday(r["date"]):
                 r["agrees"], r["problem"] = False, f"Wochentag {r['weekday']} passt nicht zum Datum {r['date']}"
             out.append(r)
+    if not total:
+        out = text_rows(pages, "provisional" if prov else "confirmed")
+        total = len(out)
     return {"listings": out, "total": total, "published": published(pages) or src["published"]}
+
+
+_DATE = r"\d{1,2}\. ?(?:[A-Za-zä]+\.? ?|\d{1,2}\.)\d{2,4}"
+_ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
+_MONTHS = {m[:3].lower(): i for i, m in enumerate("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(), 1)}
+
+
+def text_rows(pages: list[dict], status: str) -> list[dict]:
+    """Pläne ohne Tabellenlinien: jede Zeile mit Datum und Uhrzeit, Spalten durch mindestens zwei Leerzeichen getrennt."""
+    from .harvest import PERSON
+    out, above = [], ""
+    for p in pages:
+        for ln in p["text"].splitlines():
+            m = _ROW.search(ln)
+            if not m:
+                above = ln.strip() if re.search(r"klausur|prüfungen", ln, re.I) else above
+                continue
+            d = re.sub(r"([A-Za-zä]{3})[a-zä]*\.? ?", lambda x: f"{_MONTHS.get(x[1].lower(), 99)}.", m["date"]).replace(" ", "")
+            day, start = parse_date(d), parse_time(m["a"])
+            left, right = [[c.strip() for c in re.split(r"\s{2,}", x) if c.strip()] for x in (ln[:m.start()], ln[m.end():])]
+            code = next((c for c in left + right if re.fullmatch(r"[A-Z]{2,4}\d{3,8}|\d{4,7}[A-Z]?", c)), None)
+            title = next((c for c in left + right if c != code and not re.fullmatch(r"(W?P\d+(\+\d+)?\s*)+", c) and len(c) > 4 and re.search(r"[a-zäöü]{3}", c) and not PERSON.search(c)), None)
+            if not day or not start or not title:
+                continue
+            staff = [re.sub(r"\s+", " ", x[2]) for x in PERSON.finditer(" ".join(left + right))]
+            if not staff:  # nur Nachname in der Spalte nach dem Titel
+                rest = [c for c in left + right if c not in (code, title)]
+                staff = next(([c] for c in rest if re.fullmatch(r"[A-ZÄÖÜ][a-zäöüß]{2,}(?:[-–][A-ZÄÖÜ][a-zäöüß]+)?", c)), [])
+            legend = re.search(r"\bW ?= ?Wiederholungsklausur", p["text"])
+            wd = next((w for w in ("Mo", "Di", "Mi", "Do", "Fr", "Sa") if (m["wd"] or "").startswith(w)), None)
+            end = parse_time(m["b"]) if m["b"] else None
+            mins = (int(end[:2]) * 60 + int(end[3:]) - int(start[:2]) * 60 - int(start[3:])) if end else None
+            out.append({k: None for k in FACTS} | {
+                "title": title.rstrip(" /"), "code": code, "date": day, "start_time": start, "end_time": end, "duration_min": mins if mins and 30 <= mins <= 300 else None, "programs": [], "second_examiners": [],
+                "tags": re.findall(r"\bW?P\d+(?:\+\d+)?\b", " ".join(left + right)), "examiners": staff, "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
+                "attempt": "retake" if re.search(r"wiederhol", f"{above} {title}", re.I) or (legend and right[-1:] == ["W"]) else None, "heading": above[:120] or None, "weekday": wd, "notes": None,
+                "agrees": bool(wd) and wd == (weekday(day) or "")[:2], **({} if not wd or wd == (weekday(day) or "")[:2] else {"problem": "Wochentag passt nicht zum Datum"})})
+    # Manche Pläne wiederholen alle Prüfungen in einer Gesamtliste.
+    seen = {}
+    for r in out:
+        k = (r["date"], r["start_time"], r["code"] or r["title"][:20], tuple(r["examiners"]))
+        if k not in seen or len(r["title"]) > len(seen[k]["title"]):
+            seen[k] = r | ({"attempt": seen[k]["attempt"]} if k in seen else {})
+    return list(seen.values())
 
 
 # --- Zuordnung -------------------------------------------------------------
@@ -197,6 +244,17 @@ def _is_code_of(code: str, name: str) -> bool:
 
 def _programs(con, uid: int) -> list[dict]:
     return rows(con, "SELECT p.id,p.name,p.degree,p.abbreviation,x.module_id,m.name AS module,m.code,m.faculty FROM programs p JOIN module_programs x ON x.program_id=p.id JOIN modules m ON m.id=x.module_id WHERE p.university_id=?", (uid,))
+
+
+def _confirmed_by(con, mid: int, r: dict) -> str | None:
+    """Zweites, unabhängiges Merkmal neben dem gleichen Namen: Modulnummer der Studienordnung oder die verantwortliche Person."""
+    heads = [q for q, in con.execute("SELECT quote FROM evidence WHERE entity_type='module' AND entity_id=? AND field='name'", (mid,))]
+    for tag in r.get("tags") or []:
+        if any(re.match(rf"{re.escape(tag.split('+')[0])}\b", q) for q in heads):
+            return f"Name und Modulnummer {tag} stimmen mit dem Handbuch überein"
+    staff = {person_key(n) for v in con.execute("SELECT responsible,lecturers FROM module_versions WHERE module_id=?", (mid,)) for x in v if x for n in json.loads(x)}
+    hit = next((n for n in r["examiners"] if " " in n and person_key(n) in staff), None)
+    return f"Name und Prüfer {hit} stimmen mit dem Handbuch überein" if hit else None
 
 
 def link(con, uid: int, r: dict) -> list[dict]:
@@ -217,12 +275,15 @@ def link(con, uid: int, r: dict) -> list[dict]:
     for m in named:
         own = {p["id"] for p in near if p["module_id"] == m["id"]}
         fits = {lb for lb, p in known.items() if p and p["id"] in own}
-        sure = bool(exact) or bool(fits)
+        why = None
+        if not exact and not fits and len(named) == 1:
+            why = _confirmed_by(con, m["id"], r)
+        sure = bool(exact) or bool(fits) or bool(why)
         if not sure and len(named) > 1 and any(p["id"] in {k["id"] for k in known.values() if k} for p in near):
             # Ein gleichnamiges Modul eines anderen Studiengangs passt besser.
             continue
         foreign = [lb for lb, p in known.items() if p and p["id"] not in own]
-        note = None if sure and not foreign else f"Für {', '.join(foreign)} führt das Handbuch dieses Modul nicht" if sure else \
+        note = why if why else None if sure and not foreign else f"Für {', '.join(foreign)} führt das Handbuch dieses Modul nicht" if sure else \
             "Nur über den Modulnamen zugeordnet" + (f", Nummer im Plan: {r['code']}" if r["code"] else "") + (f", Studiengänge im Plan: {', '.join(r['programs'])}" if r["programs"] else "")
         shared = sure and len([x for x in named if {p["id"] for p in near if p["module_id"] == x["id"]} & {k["id"] for k in known.values() if k}]) > 1
         doubt = shared and any(p["module_id"] != m["id"] and p["id"] in {k["id"] for k in known.values() if k} for p in near) and base(m["name"]) != title_key(m["name"])
@@ -414,6 +475,8 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
         uni = by[s["university_id"]]
         plan = read_plan(s)
         semester = s["semester"]
+        if not semester and (m := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", "\n".join(p["text"] for p in load_text(s["text_path"])[:2]), re.I)):
+            semester = f"WiSe {m[2]}/{m[3]}" if m[1].lower() == "winter" and m[3] else f"SoSe {m[2]}" if m[1].lower() == "sommer" else None
         names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}
         keep = [r for r in plan["listings"] if title_key(r["title"]) in names or MATH.search(r["title"])]
         res = {"source": s["id"], "semester": semester, "rows": plan["total"], "math": len(keep), "published": plan["published"]}
