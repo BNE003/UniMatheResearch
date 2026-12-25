@@ -1,77 +1,111 @@
+"""Kompakter Offline-Export für die App: export/unimathe/index.json und je Hochschule eine Datei."""
 import json
 from pathlib import Path
 
-from .db import TABLES, loads, now
-from .store import REQUIRED, evidence
-from .textutil import semester_key
+from . import config
+from .db import now, rows
+from .profiles import app_plan, prerequisites
+from .store import catalog, title_key
+from .textutil import semester_key, slugify
 
-SCHEMA_VERSION = 1
-SKIP = {"id", "university_id", "key", "updated_at", "created_at", "notes", "slug", "aliases"}
+SCHEMA_VERSION = 2
 
 
-def _entity(row: dict, typ: str, evs: list[dict], include_open: bool) -> dict | None:
-    ok = [e for e in evs if e["entity_type"] == typ and e["entity_id"] == row["id"]
-          and (e["review"] == "verified" or (include_open and e["review"] == "open" and e["quote_check"] == "passed"))]
-    if not ok:
-        return None
-    # Nur Belege, die den aktuell gespeicherten Wert stützen.
-    fields = {e["field"] for e in ok if e["value"] == _as_text(row.get(e["field"]))}
-    out = {k: v for k, v in row.items() if k not in SKIP and v is not None
-           and (k in fields or k in REQUIRED[TABLES[typ]] or k in ("version", "url", "app_topics"))}
-    if "active" in out:
-        out["active"] = bool(out["active"])
-    out["sources"] = sorted({(e["url"], e["page"] or 0, e["source_title"] or "") for e in ok if e["field"] in fields})
-    out["sources"] = [{"url": u, **({"page": p} if p else {}), **({"title": t} if t else {})} for u, p, t in out["sources"]]
-    out["verified"] = all(e["review"] == "verified" for e in ok if e["field"] in fields)
+def _sources(con, ids: set[int]) -> list[dict]:
+    if not ids:
+        return []
+    return [{"id": f"s{r['id']}", "url": None if r["url"].startswith("local:") else r["url"], "title": r["title"]} for r in con.execute(
+        f"SELECT id,url,title FROM sources WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", tuple(ids))]
+
+
+def module_id(m: dict) -> str:
+    return slugify(m["code"] or title_key(m["name"])).replace("-", "_")
+
+
+def profile_doc(con, p: dict, latest: dict | None) -> tuple[dict, set[int]]:
+    cat = catalog()
+    ts = rows(con, "SELECT * FROM profile_topics WHERE profile_id=?", (p["id"],))
+    st, used = p["stats"], set()
+    topics = []
+    for t in sorted(ts, key=lambda t: (-(t["intensity"] if t["intensity"] is not None else -1), t["topic_id"])):
+        used |= set(t["source_ids"])
+        topics.append({"topicId": t["topic_id"], "intensity": t["intensity"], "evidenceStatus": t["evidence_status"], "confidence": t["confidence"],
+                       "manual": bool(t["overridden"]), "appCoverage": cat[t["topic_id"]]["unimathe"]["coverage"],
+                       "appContentIds": [r["topicId"] + (f"#{r['chapter']}" if r["chapter"] else "") for r in cat[t["topic_id"]]["unimathe"]["refs"]],
+                       "sourceIds": [f"s{i}" for i in t["source_ids"]]})
+    ex = st["exams"]
+    dist = [{"topicId": k, **{g: v for g, v in d.items()}} for k, d in sorted(st["examTopics"].items())]
+    return {"profileType": p["profile_type"], "lecturerId": p["lecturer_key"], "method": p["method"], "recommendation": True,
+            "materials": st["materials"], "topics": topics, "appPlan": app_plan(ts), "prerequisiteTopicIds": prerequisites(ts),
+            "examProfile": {**(latest or {}), "historicalExamCount": ex.get("past_exam", 0),
+                            "practiceExamCount": ex.get("official_practice_exam", 0) + ex.get("exercise_exam", 0),
+                            "memoryProtocolCount": ex.get("memory_protocol", 0), "reliable": st["examTopicsReliable"], "topicDistribution": dist}}, used
+
+
+def exam_facts(con, mid: int, programs: set[str] | None = None) -> dict:
+    """Neueste belegte Prüfungsangaben. Unterschiede zwischen Studiengängen bleiben als Varianten sichtbar."""
+    offers = [o for o in rows(con, "SELECT * FROM offerings WHERE module_id=? AND exam_duration_min IS NOT NULL", (mid,))]
+    if not offers:
+        return {"durationMinutes": None, "aids": None, "asOf": None}
+    top = max(semester_key(o["semester"]) for o in offers)
+    cur = [o for o in offers if semester_key(o["semester"]) == top]
+    one = lambda k: cur[0][k] if len({str(o[k]) for o in cur}) == 1 else None
+    out = {"durationMinutes": one("exam_duration_min"), "aids": one("aids"), "asOf": cur[0]["semester"]}
+    if len(cur) > 1 and (out["durationMinutes"] is None or out["aids"] is None):
+        out["variants"] = [{"programs": o["programs"], "durationMinutes": o["exam_duration_min"], "aids": o["aids"]} for o in cur]
     return out
 
 
-def _as_text(v) -> str:
-    if isinstance(v, (list, dict)):
-        return json.dumps(v, ensure_ascii=False)
-    return str(v)
-
-
-def export(con, unis: list[dict], out: Path, include_open: bool, xlsx: bool) -> dict:
+def export(con, unis: list[dict], out: Path) -> dict:
     (out / "universities").mkdir(parents=True, exist_ok=True)
-    index, flat, skipped = [], {"Module": [], "Professoren": [], "Prüfungen": []}, []
+    index, skipped = [], []
     for u in unis:
-        evs = evidence(con, u["id"])
-        head = _entity(loads(u), "university", evs, include_open) or {"name": u["name"], "sources": [], "verified": False}
-        doc = {"schemaVersion": SCHEMA_VERSION, "id": u["slug"], **head}
-        for typ, name, sheet in (("module", "modules", "Module"), ("professor", "professors", "Professoren"), ("exam", "exams", "Prüfungen")):
-            rows = [loads(r) for r in con.execute(f"SELECT * FROM {TABLES[typ]} WHERE university_id=? ORDER BY id", (u["id"],))]
-            if typ == "professor":
-                rows = [r for r in rows if r["active"] != 0]
-            items = [x for x in (_entity(r, typ, evs, include_open) for r in rows) if x]
-            if typ == "exam":
-                items.sort(key=lambda x: semester_key(x.get("version")), reverse=True)
-            doc[name] = items
-            for x in items:
-                flat[sheet].append({"Hochschule": u["name"], **{k: _cell(v) for k, v in x.items() if k != "sources"},
-                                    "Quelle": x["sources"][0]["url"] if x["sources"] else ""})
-        if not (doc["modules"] or doc["professors"] or doc["exams"]):
+        used, modules, doc_l = set(), [], []
+        for m in rows(con, "SELECT * FROM modules WHERE university_id=? ORDER BY id", (u["id"],)):
+            ps = rows(con, "SELECT p.*,l.key AS lecturer_key FROM profiles p LEFT JOIN lecturers l ON l.id=p.lecturer_id WHERE p.module_id=? ORDER BY p.lecturer_id IS NULL", (m["id"],))
+            if not ps:
+                continue
+            facts, docs = exam_facts(con, m["id"]), []
+            for p in ps:
+                d, s = profile_doc(con, p, facts)
+                docs.append(d)
+                used |= s
+            v = max(rows(con, "SELECT * FROM module_versions WHERE module_id=?", (m["id"],)), key=lambda v: semester_key(v["version"]), default={})
+            teach = {}
+            for r in con.execute("SELECT DISTINCT l.key,l.name,o.role,f.semester FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id "
+                                 "JOIN lecturers l ON l.id=o.lecturer_id WHERE f.module_id=?", (m["id"],)):
+                t = teach.setdefault(r["key"], {"id": r["key"], "roles": set(), "lastSemester": ""})
+                t["roles"].add(r["role"])
+                t["lastSemester"] = max(t["lastSemester"], r["semester"], key=semester_key)
+            modules.append({"id": module_id(m), "code": m["code"], "name": m["name"], "aliases": m["aliases"] or [], "asOf": v.get("version"), "ects": v.get("ects"),
+                            "programs": [{"id": slugify(f"{r['name']} {r['degree']}").replace("-", "_"), "semester": r["semester"]} for r in con.execute(
+                                "SELECT p.name,p.degree,x.semester FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=?", (m["id"],))],
+                            "lecturers": [{**t, "roles": sorted(t["roles"])} for t in teach.values()], "profiles": docs})
+        if not modules:
             skipped.append(u["slug"])
             continue
+        need = {t["id"] for m in modules for t in m["lecturers"]} | {p["lecturerId"] for m in modules for p in m["profiles"] if p["lecturerId"]}
+        doc_l = [{"id": r["key"], "name": r["name"], "title": r["academic_title"]} for r in con.execute(
+            "SELECT * FROM lecturers WHERE university_id=? ORDER BY name", (u["id"],)) if r["key"] in need]
+        progs = {p["id"] for m in modules for p in m["programs"]}
+        doc = {"schemaVersion": SCHEMA_VERSION, "id": u["slug"], "name": u["name"], "shortName": u["short_name"], "state": u["state"], "city": u["city"],
+               "programs": [{"id": i, "name": r["name"], "degree": r["degree"]} for r in con.execute("SELECT * FROM programs WHERE university_id=? ORDER BY name", (u["id"],))
+                            if (i := slugify(f"{r['name']} {r['degree']}").replace("-", "_")) in progs],
+               "lecturers": doc_l, "modules": modules, "sources": _sources(con, used)}
         _write(out / "universities" / f"{u['slug']}.json", doc)
-        index.append({"id": u["slug"], "name": u["name"], "state": u["state"], "city": u["city"],
-                      "modules": len(doc["modules"]), "professors": len(doc["professors"]), "exams": len(doc["exams"])})
-    _write(out / "index.json", {"schemaVersion": SCHEMA_VERSION, "generatedAt": now(), "includesUnverified": include_open, "universities": index})
-    if xlsx:
-        import pandas as pd
-        with pd.ExcelWriter(out / "recherche.xlsx", engine="openpyxl") as w:
-            for sheet, rows in flat.items():
-                pd.DataFrame(rows).to_excel(w, sheet_name=sheet, index=False)
-    return {"out": str(out), "universities": index, "skipped_without_data": skipped}
-
-
-def _cell(v):
-    v = ", ".join(map(str, v)) if isinstance(v, list) else v
-    # Fremdtext darf in Excel nie als Formel ausgeführt werden.
-    return "'" + v if isinstance(v, str) and v[:1] in "=+-@" and v else v
+        index.append({"id": u["slug"], "name": u["name"], "shortName": u["short_name"], "aliases": json.loads(u["aliases"]), "state": u["state"], "city": u["city"],
+                      "file": f"universities/{u['slug']}.json", "modules": len(modules)})
+    app = json.loads((config.CATALOG / "unimathe_topics.json").read_text(encoding="utf-8"))
+    _write(out / "index.json", {
+        "schemaVersion": SCHEMA_VERSION, "generatedAt": now(), "appContentCommit": app["source"]["commit"],
+        "intensityScale": {"0": "ausgeschlossen", "1": "Grundlagen", "2": "Standard", "3": "Intensiv", "null": "unbekannt"},
+        "fallbackOrder": ["lecturer_specific", "module_general", "program_general", "app_template", "manual_selection"],
+        "appTemplates": app["learningPlan"]["templates"], "universities": index})
+    _write(out / "topics.json", {"schemaVersion": SCHEMA_VERSION, "topics": [{"id": t["id"], "title": t["title"]} for t in catalog().values()]})
+    return {"out": str(out), "universities": index, "without_profiles": skipped}
 
 
 def _write(p: Path, data) -> None:
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)

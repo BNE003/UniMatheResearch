@@ -13,17 +13,30 @@ Claude Code in diesem Ordner öffnen, dann:
 | `/research-professor Name, Hochschule` | Eine Lehrperson |
 | `/resume-research [Hochschule oder Land]` | Nach Abbruch oder Nutzungslimit weitermachen |
 | `/validate-research [Hochschule oder Land]` | Belege, Widersprüche, Dubletten prüfen |
-| `/export-app [Hochschule oder Land]` | Geprüfte Daten nach `exports/app/` (JSON und Excel) |
+| `/export-app [Hochschule oder Land]` | Geprüfte Daten nach `export/unimathe/` (JSON für die App) |
 
 Neue oder geänderte Agenten in `.claude/agents/` gelten erst in einer neu gestarteten Sitzung.
 
+Dashboard im Browser: `./research dashboard`, dann http://127.0.0.1:8765 öffnen. Dort lassen sich Themen, Belege, Dokumente und Klausuranalysen ansehen und Lernintensitäten korrigieren.
+
+## Eigene Unterlagen einbringen
+
+Vieles liegt nur in Moodle und ist für die Recherche unerreichbar. Eigene PDFs lassen sich übernehmen, das Original bleibt unverändert:
+
+```bash
+./research doc import ~/Downloads/probeklausur.pdf --uni hochschule-landshut --type probeklausur --title "Probeklausur Mathematik II SoSe 2025"
+```
+
+Danach in Claude Code: „Werte die importierte Probeklausur aus.“ Die Datei bleibt lokal, exportiert werden nur Themen und Häufigkeiten. Teilnehmer- und Notenlisten lehnt das Werkzeug ab.
+
 ## Ablauf
 
-`overview` → `documents`, `professors`, `exams` (parallel) → `review` → Export
+`overview` → `documents`, `professors` → `materials`, `exams` → `review` → Lernprofile → Export
 
 - Jede Angabe braucht ein wörtliches Zitat. Steht es nicht im Originaldokument, wird nichts gespeichert.
-- Ein eigener Agent prüft danach, ob das Zitat die Angabe wirklich belegt. Nur Bestätigtes wird exportiert.
-- Der Stand liegt nach jedem Schritt in `data/research.sqlite`. Abgebrochene Aufgaben werden nach 45 Minuten wieder frei, oder sofort mit `./research task resume --force`.
+- Ein eigener Agent prüft danach, ob das Zitat die Angabe wirklich belegt. Nur Bestätigtes fließt in Profile und Export.
+- Wie Lernintensität und Vertrauenswürdigkeit entstehen, steht in [docs/METHODIK.md](docs/METHODIK.md).
+- Der Stand liegt nach jedem Schritt in `database/research.sqlite`. Was als Nächstes ansteht, steht in `progress/NEXT_TASK.md`.
 
 ## Einrichtung auf einem neuen Rechner (macOS)
 
@@ -35,4 +48,13 @@ mkdir -p tessdata && for l in deu eng osd; do curl -fsSL -o tessdata/$l.trainedd
 ./research doctor
 ```
 
-`data/` und `exports/` liegen nicht in Git. Für eine Sicherung den Ordner `data/` kopieren, wenn keine Recherche läuft.
+Der Themenkatalog entsteht aus der App und `catalog/topics.txt`:
+
+```bash
+.venv/bin/python scripts/build_app_catalog.py
+.venv/bin/python scripts/build_math_catalog.py
+```
+
+## Sicherung
+
+Datenbank, Dokumente, Katalog, Berichte und Exporte liegen **nicht in Git**, weil das Repository öffentlich ist. Für eine Sicherung die Ordner `database/`, `documents/`, `catalog/`, `reports/`, `export/` und `progress/` kopieren, wenn keine Recherche läuft.

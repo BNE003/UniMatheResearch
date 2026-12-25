@@ -12,7 +12,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 
 from . import config, extract
-from .db import now, tx
+from .db import log, now, tx
 
 
 class FetchError(Exception):
@@ -107,6 +107,11 @@ def _render(url: str) -> bytes:
 
 
 def add_source(con, url, uni_id=None, type_=None, title=None) -> int:
+    if url.startswith("local:"):
+        r = con.execute("SELECT id FROM sources WHERE url=?", (url,)).fetchone()
+        if not r:
+            raise FetchError("Eigene Datei unbekannt. Zuerst: ./research doc import DATEI")
+        return r["id"]
     if not re.fullmatch(r"https?://[^\s/]+\S*", url):
         raise FetchError(f"Keine gültige einzelne URL: {url[:120]!r}")
     con.execute(
@@ -117,51 +122,110 @@ def add_source(con, url, uni_id=None, type_=None, title=None) -> int:
     return con.execute("SELECT id FROM sources WHERE url=?", (url,)).fetchone()[0]
 
 
+def _has_login(html: bytes, text: str) -> bool:
+    return b'type="password"' in html.lower().replace(b"'", b'"') and len(text) < 1500
+
+
+def _is_roster(text: str) -> bool:
+    """Noten- und Teilnehmerlisten enthalten Daten von Studierenden und werden nie gespeichert."""
+    words = text.split()
+    ids = sum(bool(re.fullmatch(r"\d{6,8}", w)) for w in words)
+    return ids >= 15 and ids / len(words) > .15
+
+
 def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_ocr=False) -> dict:
     sid = add_source(con, url, uni_id, type_)
-    row = con.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
+    row = _row(con, sid)
     if row["text_path"] and (config.TEXTS / row["text_path"]).exists() and not (refresh or force_ocr or render):
-        return {**dict(row), "cached": True}
+        return {**row, "cached": True}
     try:
         with HostGate(urlsplit(url).netloc):
             code, ctype, body = _http(url)
             is_pdf = body[:1024].lstrip().startswith(b"%PDF")
             is_html = not is_pdf and ("html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype", b"<html")))
-            method, title = "http", None
+            method, title, text = "pdf" if is_pdf else "http", None, ""
             if is_html:
+                if urlsplit(url).path.lower().endswith(".pdf"):
+                    raise FetchError("PDF erwartet, aber Webseite erhalten (Login oder Fehlerseite)")
                 title, text = extract.extract_html(body)
                 if render or len(text) < 400:
                     body, method = _render(url), "playwright"
                     title, text = extract.extract_html(body)
+                if _has_login(body, text):
+                    raise FetchError("Anmeldung erforderlich")
         sha = hashlib.sha256(body).hexdigest()
-        ext = "pdf" if is_pdf else "html" if is_html else "bin"
-        path = config.DOWNLOADS / f"{sha}.{ext}"
-        if not path.exists():
-            tmp = path.with_suffix(".part")
-            tmp.write_bytes(body)
-            tmp.replace(path)
-        if is_pdf:
-            pages = extract.extract_pdf(path, force_ocr)
-        elif is_html:
-            pages = [{"page": 1, "method": method, "text": text}]
-        elif ctype.startswith("text/"):
-            pages = [{"page": 1, "method": "text", "text": body.decode("utf-8", "replace")}]
+        doc = con.execute("SELECT * FROM documents WHERE sha256=?", (sha,)).fetchone()
+        if doc and (config.TEXTS / doc["text_path"]).exists() and not force_ocr:
+            pages = None  # gleiche Datei unter anderer Adresse
         else:
-            raise FetchError(f"Dateityp nicht unterstützt: {ctype or 'unbekannt'}")
-        if not any(p["text"].strip() for p in pages):
-            raise FetchError("Kein Text extrahierbar")
+            path = config.DOCUMENTS / doc["path"] if doc else config.DOWNLOADS / f"{sha}.{'pdf' if is_pdf else 'html' if is_html else 'txt'}"
+            if not path.exists():
+                tmp = path.with_suffix(".part")
+                tmp.write_bytes(body)
+                tmp.replace(path)
+            if is_pdf:
+                pages = extract.extract_pdf(path, force_ocr)
+            elif is_html:
+                pages = [{"page": 1, "method": method, "text": text}]
+            elif ctype.startswith("text/"):
+                pages = [{"page": 1, "method": "text", "text": body.decode("utf-8", "replace")}]
+            else:
+                path.unlink(missing_ok=True)
+                raise FetchError(f"Dateityp nicht unterstützt: {ctype or 'unbekannt'}")
+            if _is_roster(" ".join(p["text"] for p in pages)):
+                path.unlink(missing_ok=True)
+                raise FetchError("Vermutlich Teilnehmer- oder Notenliste mit Matrikelnummern, nicht gespeichert")
+            if not any(p["text"].strip() for p in pages):
+                raise FetchError("Kein Text extrahierbar")
     except (FetchError, RuntimeError) as e:
         # Ein fehlgeschlagener Neuabruf darf eine bereits gute Fassung nicht entwerten.
         with tx(con):
-            con.execute("UPDATE sources SET status=CASE WHEN text_path IS NULL THEN 'failed' ELSE status END,"
+            con.execute("UPDATE sources SET status=CASE WHEN document_id IS NULL THEN 'failed' ELSE status END,"
                         "error=?,fetched_at=? WHERE id=?", (str(e), now(), sid))
         raise FetchError(str(e)) from e
-    name = extract.save_text(sha, pages)
-    ocr = sum(p["method"] == "ocr" for p in pages)
     with tx(con):
-        con.execute(
-            "UPDATE sources SET status=CASE WHEN status='analyzed' AND sha256=? THEN 'analyzed' ELSE 'fetched' END,"
-            "http_status=?,content_type=?,sha256=?,local_path=?,text_path=?,pages=?,ocr_pages=?,method=?,"
-            "error=NULL,fetched_at=?,title=COALESCE(title,?) WHERE id=?",
-            (sha, code, ctype, sha, path.name, name, len(pages), ocr, "pdf" if is_pdf else method, now(), title or None, sid))
-    return {**dict(con.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()), "cached": False}
+        if pages is not None:
+            name = extract.save_text(sha, pages)
+            con.execute(
+                "INSERT INTO documents(sha256,path,text_path,content_type,pages,ocr_pages,title,type,university_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(sha256) DO UPDATE SET text_path=excluded.text_path,ocr_pages=excluded.ocr_pages",
+                (sha, str(path.relative_to(config.DOCUMENTS)), name, ctype.split(";")[0], len(pages), sum(p["method"] == "ocr" for p in pages),
+                 title or row["title"], type_ or row["type"], uni_id or row["university_id"], now()))
+        did = con.execute("SELECT id FROM documents WHERE sha256=?", (sha,)).fetchone()[0]
+        con.execute("UPDATE sources SET status=CASE WHEN status='analyzed' AND document_id=? THEN 'analyzed' ELSE 'fetched' END,"
+                    "document_id=?,http_status=?,method=?,error=NULL,fetched_at=?,title=COALESCE(title,?) WHERE id=?",
+                    (did, did, code, method, now(), title or None, sid))
+        log(con, f"Abgerufen: {url}", uni_id or row["university_id"])
+    return {**_row(con, sid), "cached": False, "duplicate": pages is None}
+
+
+def import_local(con, file, uni_id: int, type_: str, title: str | None) -> dict:
+    """Eigene Datei des Nutzers übernehmen. Das Original bleibt unverändert liegen."""
+    body = file.read_bytes()
+    if not body[:1024].lstrip().startswith(b"%PDF"):
+        raise FetchError("Nur PDF-Dateien. Fotos vorher als PDF sichern")
+    sha = hashlib.sha256(body).hexdigest()
+    url = f"local:{sha[:16]}"
+    if con.execute("SELECT 1 FROM documents WHERE sha256=?", (sha,)).fetchone():
+        r = con.execute("SELECT id FROM sources WHERE document_id=(SELECT id FROM documents WHERE sha256=?) ORDER BY id LIMIT 1", (sha,)).fetchone()
+        return {**_row(con, r["id"]), "duplicate": True}
+    path = config.DOWNLOADS / f"{sha}.pdf"
+    path.write_bytes(body)
+    pages = extract.extract_pdf(path, False)
+    if _is_roster(" ".join(p["text"] for p in pages)):
+        path.unlink()
+        raise FetchError("Vermutlich Teilnehmer- oder Notenliste mit Matrikelnummern, nicht gespeichert")
+    title = title or file.stem
+    with tx(con):
+        did = con.execute("INSERT INTO documents(sha256,path,text_path,content_type,pages,ocr_pages,title,type,university_id,rights,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (sha, str(path.relative_to(config.DOCUMENTS)), extract.save_text(sha, pages), "application/pdf", len(pages),
+                           sum(p["method"] == "ocr" for p in pages), title, type_, uni_id, "restricted", now())).lastrowid
+        sid = con.execute("INSERT INTO sources(url,university_id,type,title,status,document_id,method,note,fetched_at,created_at) VALUES(?,?,?,?,'fetched',?,'local',?,?,?)",
+                          (url, uni_id, type_, title, did, "Vom Nutzer bereitgestellt", now(), now())).lastrowid
+        log(con, f"Eigene Datei übernommen: {title}", uni_id)
+    return {**_row(con, sid), "duplicate": False}
+
+
+def _row(con, sid) -> dict:
+    return dict(con.execute("SELECT s.*,d.text_path,d.path,d.pages,d.ocr_pages,d.sha256 FROM sources s "
+                            "LEFT JOIN documents d ON d.id=s.document_id WHERE s.id=?", (sid,)).fetchone())

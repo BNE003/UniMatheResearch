@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniMathe Research</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--soft:#f6f6f6;--ink:#191919;--mute:#666;--line:#e4e4e4;--blue:#257de0;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--soft:#242424;--ink:#efefef;--mute:#9c9c9c;--line:#383838;--blue:#338ced}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px 20px 80px}
+h1{font-size:22px;margin:0}h2{font-size:18px;margin:32px 0 8px}h3{font-size:15px;margin:20px 0 6px}
+a{color:var(--blue)}button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button{cursor:pointer}button:hover{background:var(--soft)}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.kpis{display:grid;grid-template-columns:repeat(8,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:18px 0}
+.kpis div{background:var(--bg);padding:12px 14px}.kpis b{display:block;font-size:24px;font-weight:600}.kpis span{color:var(--mute);font-size:13px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 8px}.filters input{flex:1 1 240px}.filters select{max-width:230px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--mute);font-weight:500;white-space:nowrap}tr.go{cursor:pointer}tr.go:hover{background:var(--soft)}
+.mute{color:var(--mute);font-size:13px}.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.int{display:inline-flex;gap:2px;margin-right:8px;vertical-align:middle}.int i{width:14px;height:10px;border-radius:2px;border:1px solid var(--line)}.int i.on{background:var(--blue);border-color:var(--blue)}
+.st::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--mute);margin-right:6px}
+.st.confirmed::before,.st.completed::before,.st.done::before{background:var(--good)}.st.supported::before{background:var(--blue)}
+.st.inferred::before,.st.uncertain::before,.st.partial::before,.st.needs_review::before{background:var(--warn)}.st.conflicting::before,.st.failed::before,.st.blocked::before{background:var(--bad)}
+details{border-bottom:1px solid var(--line);padding:6px 0}summary{cursor:pointer}q{color:var(--mute)}
+.note{background:var(--soft);border-radius:8px;padding:10px 14px;margin:10px 0}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.tabs [aria-pressed=true]{border-color:var(--blue);color:var(--blue)}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);width:min(440px,92vw);padding:20px}dialog label{display:block;margin:10px 0 4px}dialog input,dialog select{width:100%}
+.err{color:var(--bad)}
+.st{white-space:nowrap}
+@media(max-width:1100px){.kpis{grid-template-columns:repeat(4,1fr)}}@media(max-width:520px){.kpis{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body><main id="app"><p>Lädt …</p></main>
+<dialog id="dlg"><form method="dialog"><h3 id="dt"></h3><label for="dv">Neuer Wert</label><span id="dw"></span><label for="dr">Begründung</label><input id="dr" autocomplete="off">
+<p class="mute">Bleibt bei späteren automatischen Läufen erhalten.</p><p class="err" id="de" role="alert"></p><button id="ds" value="save">Speichern</button> <button value="cancel">Abbrechen</button></form></dialog>
+<script>
+const app=document.getElementById('app'),dlg=document.getElementById('dlg');let D,F={q:'',state:'',program:'',lecturer:''};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const KIND={module_handbook:'Modulhandbuch',indirect:'indirekt (Oberbegriff)',lecture_material:'Vorlesungsmaterial',exercise_sheet:'Übungsblatt',past_exam:'Klausur',practice_exam:'Übungsklausur',memory_protocol:'Gedächtnisprotokoll',exam_info:'Klausurhinweis',student_material:'studentisches Material',prerequisite:'Voraussetzung',excluded:'ausgeschlossen',insufficient:'nicht ausreichend',other_institution:'andere Hochschule (zählt nicht)'};
+const ST={confirmed:'bestätigt',supported:'gestützt',inferred:'abgeleitet',uncertain:'unsicher',conflicting:'widersprüchlich',unknown:'unbekannt',completed:'abgeschlossen',partial:'teilweise',needs_review:'zu prüfen',pending:'offen',researching:'in Recherche',analyzing:'in Auswertung',validating:'in Prüfung',blocked:'blockiert',documents_found:'Dokumente gefunden',downloading:'lädt',done:'fertig',running:'läuft',failed:'fehlgeschlagen'};
+const LV=['ausgeschlossen','Grundlagen','Standard','Intensiv'],COV={full:'vorhanden',partial:'teilweise',exam_only:'nur Probeklausur',none:'fehlt'},ET={past_exam:'Tatsächliche Klausur',official_practice_exam:'Offizielle Übungsklausur',exercise_exam:'Übungsklausur',memory_protocol:'Gedächtnisprotokoll',student_material:'Studentisch'},ROLE={responsible:'verantwortlich',lecturer:'Lehre',examiner:'Prüfung',second_examiner:'Zweitprüfung',tutor:'Tutorium'};
+const st=s=>`<span class="st ${esc(s)}">${esc(ST[s]||s)}</span>`;
+const inten=v=>v==null?'<span class="mute">unbekannt</span>':`<span class="int" aria-hidden="true">${[1,2,3].map(i=>`<i class="${v>=i?'on':''}"></i>`).join('')}</span>${v} ${LV[v]}`;
+const get=async u=>{const r=await fetch(u),j=await r.json();if(!r.ok)throw Error(j.error);return j};
+const uniq=a=>[...new Set(a)].sort((x,y)=>x.localeCompare(y,'de'));
+const link=(u,t)=>/^https?:/.test(u||'')?`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`:esc(t);
+function home(){
+  const sel=(k,l,o)=>`<select data-f="${k}" aria-label="${l}"><option value="">${l}: alle</option>${uniq(o).map(x=>`<option ${F[k]===x?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
+  app.innerHTML=`<h1>UniMathe Research</h1><div class="kpis">${Object.entries(D.kpis).map(([k,v])=>`<div><b>${v}</b><span>${esc(k)}</span></div>`).join('')}</div>
+  <div class="filters"><input type="search" data-f="q" placeholder="Hochschule, Modul oder Code suchen" aria-label="Suche" value="${esc(F.q)}">${sel('state','Bundesland',D.modules.map(m=>m.state).filter(Boolean))}${sel('program','Studiengang',D.modules.flatMap(m=>m.programs))}${sel('lecturer','Lehrperson',D.modules.flatMap(m=>m.lecturers))}</div>
+  <div class="scroll"><table><thead><tr><th>Modul</th><th>Hochschule</th><th>Studiengänge</th><th>Lehrende und Prüfende</th><th>Themen</th><th>Stand</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <h2>Offene Konflikte</h2>${D.conflicts.filter(c=>c.status==='open').map(c=>`<div class="note"><b>${esc(c.university)}</b><br>${esc(c.description)}</div>`).join('')||'<p class="mute">Keine.</p>'}
+  <h2>Recherchefortschritt</h2><div class="scroll"><table><thead><tr><th>Hochschule</th><th>Phase</th><th>Stand</th><th>Notiz</th></tr></thead><tbody>${D.tasks.map(t=>`<tr><td>${esc(D.universities.find(u=>u.slug===t.slug)?.name)}</td><td>${esc(t.phase)}</td><td>${st(t.status)}</td><td class="mute">${esc(t.note)}</td></tr>`).join('')||'<tr><td colspan="4" class="mute">Noch keine Aufgaben.</td></tr>'}</tbody></table></div>
+  <details><summary>Nicht abrufbare Quellen (${D.failed.length})</summary>${D.failed.map(f=>`<p>${link(f.url,f.url)}<br><span class="mute">${esc(f.error)}</span></p>`).join('')}</details>
+  <details><summary>Letzte Aktivitäten</summary>${D.activity.map(a=>`<p class="mute">${esc(new Date(a.at).toLocaleString('de-DE'))} · ${esc(a.message)}</p>`).join('')}</details>`;
+  app.querySelectorAll('[data-f]').forEach(e=>e.oninput=()=>{F[e.dataset.f]=e.value;list()});list()}
+function list(){const q=F.q.toLowerCase(),r=D.modules.filter(m=>(!q||[m.name,m.code,m.university].join(' ').toLowerCase().includes(q))&&(!F.state||m.state===F.state)&&(!F.program||m.programs.includes(F.program))&&(!F.lecturer||m.lecturers.includes(F.lecturer)));
+  document.getElementById('rows').innerHTML=r.map(m=>`<tr class="go" data-id="${m.id}"><td><a href="#m${m.id}">${esc(m.name)}</a><br><span class="mute">${esc(m.code)}</span></td><td>${esc(m.university)}</td><td>${esc(m.programs.join(', '))}</td><td>${esc(m.lecturers.join(', '))}</td><td class="num">${m.topics||'–'}</td><td>${st(m.status)}</td></tr>`).join('')||'<tr><td colspan="6">Kein Modul passt zu diesen Filtern.</td></tr>';
+  document.querySelectorAll('tr.go').forEach(t=>t.onclick=()=>location.hash='m'+t.dataset.id)}
+let P=0;
+async function show(id){const m=await get('/api/module?id='+id),p=m.profiles[P]||m.profiles[0],V=m.versions[0]||{};
+  const facts=[['ECTS',V.ects],['SWS',V.sws],['Prüfungsform',V.exam_form],['Dauer laut Handbuch (min)',V.exam_duration_min,'exam_duration_min'],['Verantwortlich',(V.responsible||[]).join(', ')],['Als Lehrende genannt',(V.lecturers||[]).join(', ')],['Voraussetzungen',V.prerequisites]].filter(f=>f[1]);
+  app.innerHTML=`<p><a href="#">← Übersicht</a></p><h1>${esc(m.name)} <span class="mute">${esc(m.code)}</span></h1><p>${esc(m.university)} · ${esc(m.programs.map(x=>x.name+' '+x.degree+(x.semester?`, ${x.semester}. Semester`:'')).join(' / '))} · ${st(m.status)}</p>${m.notes?`<div class="note">${esc(m.notes)}</div>`:''}
+  <h2>Modulstand ${esc(V.version||'')}</h2><div class="scroll"><table><tbody>${facts.map(f=>`<tr><th>${f[0]}</th><td>${esc(f[1])}</td></tr>`).join('')}</tbody></table></div><p class="mute">Erfasste Stände: ${esc(m.versions.map(v=>v.version).join(', '))||'keine'}</p>
+  <h2>Lernprofil</h2>${p?`<div class="tabs">${m.profiles.map((x,i)=>`<button data-p="${i}" aria-pressed="${x===p}">${x.lecturer?esc(x.lecturer):'Allgemeines Modulprofil'}</button>`).join('')}</div>
+  <p class="mute">Lernintensität ist eine berechnete Empfehlung. Grundlage: ${p.stats.documents} Dokumente, ${p.stats.exams.past_exam||0} tatsächliche Klausuren, ${(p.stats.exams.official_practice_exam||0)+(p.stats.exams.exercise_exam||0)} Übungsklausuren.</p>
+  <div class="scroll"><table><thead><tr><th>Thema</th><th>Lernintensität</th><th>Belegstatus</th><th>Vertrauen</th><th>In UniMathe</th><th>Nachweise</th><th></th></tr></thead><tbody>${p.topics.sort((a,b)=>(b.intensity??-1)-(a.intensity??-1)||b.confidence-a.confidence).map(t=>`<tr><td>${esc(t.title)}</td><td class="num">${inten(t.intensity)}${t.overridden?'<br><span class="mute">manuell</span>':''}</td><td>${st(t.evidence_status)}</td><td class="num">${Math.round(t.confidence*100)} %</td><td>${COV[t.app.coverage]}<br><span class="mute">${esc(t.app.refs.map(r=>r.topicId+(r.chapter?' Kap. '+r.chapter:'')).join(', '))}</span></td>
+  <td><details><summary>${(m.evidence[t.topic_id]||[]).length} · ${esc(t.rationale)}</summary>${(m.evidence[t.topic_id]||[]).map(e=>`<p>${KIND[e.kind]||e.kind}${e.lecturer?' · '+esc(e.lecturer):''}${e.semester?' · '+esc(e.semester):''}${e.review==='open'?' · ungeprüft':''}<br><q>${esc(e.quote)}</q><br>${e.document_id?`<a href="/doc?id=${e.document_id}#page=${e.page||1}" target="_blank" rel="noopener">Dokument S. ${e.page||1}</a> · `:''}${link(e.url,'Original')}</p>`).join('')}</details></td><td><button data-t="${esc(t.topic_id)}">Korrigieren</button></td></tr>`).join('')}</tbody></table></div>
+  <h3>Lernreihenfolge in UniMathe</h3><ol>${p.appPlan.map(a=>`<li>${esc(a.topicId)} · ${inten(a.intensity)} <span class="mute">${a.chapters.length?'Kapitel '+a.chapters.map(c=>c.chapter).join(', '):'ganzes Thema'} · für ${esc(a.for.map(x=>m.titles[x]).join(', '))}</span></li>`).join('')}</ol>${p.prerequisites.length?`<p class="mute">Fachlich vorausgesetzt, im Modul nicht belegt: ${esc(p.prerequisites.join(', '))}</p>`:''}`:'<p class="mute">Noch kein Profil. Es entsteht erst aus bestätigten Themenbelegen.</p>'}
+  <h2>Durchführung je Semester</h2><div class="scroll"><table><thead><tr><th>Semester</th><th>Studiengänge</th><th>Personen und Rolle</th><th>Dauer</th><th>Hilfsmittel</th></tr></thead><tbody>${m.offerings.map(o=>`<tr><td class="num">${esc(o.semester)}</td><td>${esc((o.programs||[]).join(', '))}</td><td>${(o.lecturers||[]).map(l=>`${esc(l.name)} <span class="mute">(${ROLE[l.role]})</span>`).join('<br>')}</td><td class="num">${o.exam_duration_min?o.exam_duration_min+' min':'–'}</td><td>${esc(o.aids)||'–'}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">Keine Angaben.</td></tr>'}</tbody></table></div>
+  <h2>Klausuranalyse</h2>${m.exams.map(x=>`<details><summary>${esc(x.title)} · ${ET[x.exam_type]}${x.semester?' · '+esc(x.semester):''}${x.lecturer?' · '+esc(x.lecturer):''}</summary><div class="scroll"><table><thead><tr><th>Aufgabe</th><th>Aufgabentyp</th><th>Themen</th><th>Punkte</th></tr></thead><tbody>${x.questions.map(q=>`<tr><td>${esc(q.number)}</td><td>${esc(q.description)}</td><td>${esc(q.topics.join(', '))}</td><td class="num">${q.points??'–'}</td></tr>`).join('')}</tbody></table></div></details>`).join('')||'<p class="mute">Keine Klausuren zu diesem Modul gefunden. Es werden daher keine Häufigkeiten angegeben.</p>'}
+  <h2>Dokumente</h2><div class="scroll"><table><thead><tr><th>Titel</th><th>Art</th><th>Semester</th><th>Seiten</th><th>Qualität</th></tr></thead><tbody>${m.documents.map(d=>`<tr><td><a href="/doc?id=${d.id}" target="_blank" rel="noopener">${esc(d.title||d.path)}</a></td><td>${esc(d.type)}</td><td>${esc(d.semester)}</td><td class="num">${d.pages}</td><td class="mute">${esc(d.quality)}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">Keine.</td></tr>'}</tbody></table></div>`;
+  app.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{P=+b.dataset.p;show(id)});
+  app.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{const t=p.topics.find(x=>x.topic_id===b.dataset.t);
+    document.getElementById('dt').textContent='Lernintensität: '+t.title;document.getElementById('dw').innerHTML=`<select id="dv">${[0,1,2,3].map(i=>`<option value="${i}" ${t.intensity===i?'selected':''}>${i} ${LV[i]}</option>`).join('')}<option value="" ${t.intensity==null?'selected':''}>unbekannt</option></select>`;
+    document.getElementById('dr').value='';document.getElementById('de').textContent='';
+    document.getElementById('ds').onclick=async e=>{e.preventDefault();const v=document.getElementById('dv').value,r=await fetch('/api/intensity',{method:'POST',headers:{'X-Token':D.token,'Content-Type':'application/json'},body:JSON.stringify({module:m.id,lecturer:p.lecturer_id,topic:t.topic_id,value:v===''?null:+v,reason:document.getElementById('dr').value})});
+      if(r.ok){dlg.close();show(id)}else document.getElementById('de').textContent=(await r.json()).error};dlg.showModal()})}
+async function route(){try{const h=location.hash;if(!D||!h.startsWith('#m'))D=await get('/api/overview');if(h.startsWith('#m')){P=0;await show(+h.slice(2))}else home();scrollTo(0,0)}catch(e){app.innerHTML=`<p class="err">${esc(e.message)}</p>`}}
+addEventListener('hashchange',route);route();
+</script></body></html>

@@ -1,0 +1,152 @@
+"""Lokales Dashboard, nur auf diesem Rechner erreichbar (127.0.0.1)."""
+import json
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import config, store
+from .db import connect, rows
+from .profiles import app_plan, build, prerequisites
+from .textutil import semester_key
+
+PAGE = Path(__file__).with_name("dashboard.html")
+TOKEN = secrets.token_urlsafe(24)  # verhindert Änderungen durch fremde Webseiten
+MAX_BODY = 20_000
+
+
+def overview(con) -> dict:
+    n = lambda q: con.execute(q).fetchone()[0]
+    unis = rows(con, "SELECT id,slug,name,short_name,state,city FROM universities ORDER BY name")
+    mods = rows(con, "SELECT m.id,m.name,m.code,m.status,m.faculty,m.university_id,u.name AS university,u.state FROM modules m JOIN universities u ON u.id=m.university_id ORDER BY u.name,m.name")
+    for m in mods:
+        m["programs"] = [f"{r[0]} {r[1]}" for r in con.execute("SELECT p.name,p.degree FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=? ORDER BY p.name", (m["id"],))]
+        m["lecturers"] = [r[0] for r in con.execute("SELECT DISTINCT o.name FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id WHERE f.module_id=? ORDER BY 1", (m["id"],))]
+        m["topics"] = n(f"SELECT COUNT(DISTINCT topic_id) FROM topic_evidence WHERE module_id={int(m['id'])} AND review='verified' AND kind<>'other_institution'")
+        m["profiles"] = n(f"SELECT COUNT(*) FROM profiles WHERE module_id={int(m['id'])}")
+    k = {"Hochschulen": n("SELECT COUNT(*) FROM universities"), "Studiengänge": n("SELECT COUNT(*) FROM programs"), "Module": len(mods),
+         "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Dokumente": n("SELECT COUNT(*) FROM documents"),
+         "Tatsächliche Klausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type='past_exam' AND duplicate_of IS NULL"),
+         "Übungsklausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type IN ('official_practice_exam','exercise_exam') AND duplicate_of IS NULL"),
+         "Offene Belege": n("SELECT (SELECT COUNT(*) FROM evidence WHERE review='open')+(SELECT COUNT(*) FROM topic_evidence WHERE review='open')")}
+    return {"token": TOKEN, "kpis": k, "universities": unis, "modules": mods, "tasks": store.tasks(con, [u["id"] for u in unis]),
+            "conflicts": rows(con, "SELECT c.description,c.status,c.resolution,u.name AS university FROM conflicts c JOIN universities u ON u.id=c.university_id ORDER BY c.status,c.id"),
+            "activity": rows(con, "SELECT at,message FROM activity ORDER BY id DESC LIMIT 25"),
+            "failed": rows(con, "SELECT url,error FROM sources WHERE status='failed' ORDER BY id DESC")}
+
+
+def module(con, mid: int) -> dict:
+    m = rows(con, "SELECT m.*,u.name AS university,u.state FROM modules m JOIN universities u ON u.id=m.university_id WHERE m.id=?", (mid,))
+    if not m:
+        raise store.UserError("Modul nicht gefunden")
+    m, cat = m[0], store.catalog()
+    m["programs"] = rows(con, "SELECT p.name,p.degree,x.semester FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=? ORDER BY p.name", (mid,))
+    m["versions"] = sorted(rows(con, "SELECT * FROM module_versions WHERE module_id=?", (mid,)), key=lambda v: semester_key(v["version"]), reverse=True)
+    m["offerings"] = sorted(rows(con, "SELECT * FROM offerings WHERE module_id=?", (mid,)), key=lambda o: semester_key(o["semester"]), reverse=True)
+    ev = {}
+    for e in rows(con, "SELECT t.*,s.url,s.title AS source_title,s.document_id,l.name AS lecturer FROM topic_evidence t JOIN sources s ON s.id=t.source_id "
+                       "LEFT JOIN lecturers l ON l.id=t.lecturer_id WHERE t.module_id=? AND t.review<>'rejected' ORDER BY t.kind", (mid,)):
+        ev.setdefault(e["topic_id"], []).append(e)
+    m["profiles"] = rows(con, "SELECT p.*,l.name AS lecturer FROM profiles p LEFT JOIN lecturers l ON l.id=p.lecturer_id WHERE module_id=? ORDER BY lecturer_id IS NULL", (mid,))
+    for p in m["profiles"]:
+        ts = rows(con, "SELECT * FROM profile_topics WHERE profile_id=?", (p["id"],))
+        p["appPlan"] = app_plan(ts)
+        p["prerequisites"] = [cat[t]["title"]["de"] for t in prerequisites(ts)]
+        p["topics"] = [{**t, "title": cat[t["topic_id"]]["title"]["de"], "area": cat[t["topic_id"]]["areaId"], "app": cat[t["topic_id"]]["unimathe"]} for t in ts]
+    m["evidence"] = ev
+    m["titles"] = {t: cat[t]["title"]["de"] for t in cat}
+    m["exams"] = rows(con, "SELECT x.*,l.name AS lecturer,s.document_id,s.url FROM exams x LEFT JOIN lecturers l ON l.id=x.lecturer_id LEFT JOIN sources s ON s.id=x.source_id WHERE module_id=?", (mid,))
+    for x in m["exams"]:
+        x["questions"] = rows(con, "SELECT * FROM exam_questions WHERE exam_id=? ORDER BY id", (x["id"],))
+        for q in x["questions"]:
+            q["topics"] = [cat[r[0]]["title"]["de"] for r in con.execute("SELECT topic_id FROM question_topics WHERE question_id=? AND role='main'", (q["id"],)) if r[0] in cat]
+    m["documents"] = rows(con, "SELECT d.id,d.title,d.type,d.semester,d.pages,d.quality,d.rights,d.path,l.name AS lecturer FROM documents d LEFT JOIN lecturers l ON l.id=d.lecturer_id "
+                               "WHERE d.module_id=? OR d.id IN (SELECT s.document_id FROM topic_evidence t JOIN sources s ON s.id=t.source_id WHERE t.module_id=?) ORDER BY d.semester DESC", (mid, mid))
+    return m
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "UniResearch"
+
+    def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", csp="default-src 'none'; frame-ancestors 'none'"):
+        self.send_response(code)
+        for k, v in {"Content-Type": ctype, "Content-Length": str(len(body)), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                     "Content-Security-Policy": csp, "Referrer-Policy": "no-referrer"}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data, code=200):
+        self._send(code, json.dumps(data, ensure_ascii=False).encode())
+
+    def _run(self, fn):
+        # Nur echte lokale Aufrufe (Schutz vor DNS-Rebinding).
+        if self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+            return self._json({"error": "nur lokal"}, 403)
+        con = connect()
+        try:
+            fn(con)
+        except (store.UserError, ValueError, KeyError) as e:
+            self._json({"error": str(e)}, 400)
+        finally:
+            con.close()
+
+    def do_GET(self):
+        u = urlsplit(self.path)
+        q = parse_qs(u.query)
+
+        def go(con):
+            if u.path == "/":
+                self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8",
+                           "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            elif u.path == "/api/overview":
+                self._json(overview(con))
+            elif u.path == "/api/module":
+                self._json(module(con, int(q["id"][0])))
+            elif u.path == "/doc":
+                self._document(con, int(q["id"][0]))
+            else:
+                self._json({"error": "nicht gefunden"}, 404)
+        self._run(go)
+
+    def _document(self, con, did):
+        d = con.execute("SELECT path,text_path FROM documents WHERE id=?", (did,)).fetchone()
+        p = (config.DOCUMENTS / d["path"]).resolve() if d else None
+        if not p or not p.is_relative_to(config.DOCUMENTS.resolve()) or not p.exists():
+            return self._json({"error": "Dokument nicht gefunden"}, 404)
+        if p.suffix == ".pdf":
+            return self._send(200, p.read_bytes(), "application/pdf")
+        # Fremde Webseiten nie ausführen, nur ihren Text zeigen.
+        pages = json.loads((config.TEXTS / d["text_path"]).read_text(encoding="utf-8"))
+        self._send(200, "\n\n".join(x["text"] for x in pages).encode(), "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        def go(con):
+            if not secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN):
+                return self._json({"error": "ungültige Anfrage, Seite neu laden"}, 403)
+            size = int(self.headers.get("Content-Length", 0))
+            if size > MAX_BODY:
+                return self._json({"error": "zu groß"}, 413)
+            b = json.loads(self.rfile.read(size))
+            if self.path == "/api/intensity":
+                mid = int(b["module"])
+                store.override_intensity(con, mid, b.get("lecturer"), b["topic"], b["value"], b["reason"])
+                build(con, con.execute("SELECT university_id FROM modules WHERE id=?", (mid,)).fetchone()[0])
+            elif self.path == "/api/field":
+                store.override(con, b["type"], int(b["id"]), b["field"], b["value"], b["reason"])
+            else:
+                return self._json({"error": "nicht gefunden"}, 404)
+            self._json({"ok": True})
+        self._run(go)
+
+    def log_message(self, *a):
+        pass
+
+
+def serve(port: int) -> None:
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"Dashboard: http://127.0.0.1:{port}  (Beenden mit Strg+C)", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass

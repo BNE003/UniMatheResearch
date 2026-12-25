@@ -2,15 +2,17 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# UNIRES_DATA erlaubt Tests auf einer getrennten Datenbank.
-DATA = Path(os.environ.get("UNIRES_DATA", ROOT / "data"))
-DB_PATH = DATA / "research.sqlite"
-DOWNLOADS = DATA / "downloads"
-TEXTS = DATA / "text"
-LOCKS = DATA / "locks"
-EXPORTS = ROOT / "exports"
+# UNIRES_DATA erlaubt Tests auf getrennten Daten.
+BASE = Path(os.environ.get("UNIRES_DATA", ROOT))
+DB_PATH = BASE / "database" / "research.sqlite"
+LOCKS = BASE / "database" / ".locks"
+DOCUMENTS = BASE / "documents"
+DOWNLOADS = DOCUMENTS / "_cache"  # Webseiten und noch nicht einsortierte Dateien
+TEXTS = DOCUMENTS / "_text"
+PROGRESS = BASE / "progress"
+EXPORTS = BASE / "export"
+CATALOG = ROOT / "catalog"
 TESSDATA = ROOT / "tessdata"
-APP_TOPICS = ROOT / "config" / "app_topics.json"
 
 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(ROOT / ".playwright")
 if TESSDATA.exists():
@@ -30,5 +32,5 @@ STATES = [
 
 
 def ensure_dirs() -> None:
-    for p in (DATA, DOWNLOADS, TEXTS, LOCKS):
+    for p in (DB_PATH.parent, DOWNLOADS, TEXTS, LOCKS, PROGRESS):
         p.mkdir(parents=True, exist_ok=True)

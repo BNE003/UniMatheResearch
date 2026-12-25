@@ -8,21 +8,23 @@ from pathlib import Path
 from . import config
 from .db import connect, now, tx
 
-EXAMPLE = {
-    "university": "hochschule-musterstadt",
-    "records": [
-        {"type": "module", "name": "Ingenieurmathematik I", "program": "Maschinenbau", "degree": "B.Eng.", "code": "M104",
-         "version": "WiSe 2026/27", "ects": 5, "exam_form": "schriftliche Prüfung", "exam_duration_min": 90,
-         "topics": ["Differentialrechnung"], "app_topics": ["2.3"],
-         "evidence": [{"fields": ["name", "program", "ects"], "source": "https://…/mhb.pdf", "page": 12, "quote": "wörtlicher Auszug"},
-                      {"fields": ["exam_form", "exam_duration_min"], "source": "https://…/mhb.pdf", "page": 12, "quote": "schriftliche Prüfung, 90 Minuten"}]},
-        {"type": "professor", "name": "Anna Muster", "academic_title": "Prof. Dr.", "faculty": "Maschinenbau",
-         "teaching_areas": ["Ingenieurmathematik"], "profile_url": "https://…",
-         "evidence": [{"fields": ["name", "academic_title"], "source": "https://…", "quote": "Prof. Dr. Anna Muster"}]},
-        {"type": "exam", "kind": "hilfsmittelplan", "title": "Ingenieurmathematik I", "version": "SoSe 2026", "examiner": "Anna Muster",
-         "aids": "…", "evidence": [{"fields": ["title", "aids"], "source": "https://…", "page": 1, "quote": "…"}]},
-    ],
-}
+U = "https://…/dokument.pdf"
+EXAMPLE = {"university": "hochschule-musterstadt", "records": [
+    {"type": "module", "name": "Mathematik II", "code": "IB040", "programs": [{"name": "Informatik", "degree": "B.Sc.", "semester": 2, "mandatory": True}],
+     "evidence": [{"fields": ["name", "code", "programs"], "source": U, "page": 7, "quote": "wörtlicher Auszug"}]},
+    {"type": "module_version", "module": "IB040", "version": "SoSe 2026", "ects": 7, "contents": ["Differentialrechnung"], "responsible": ["Anna Muster"],
+     "evidence": [{"fields": ["ects"], "source": U, "page": 7, "quote": "7 ECTS"}]},
+    {"type": "lecturer", "name": "Anna Muster", "academic_title": "Prof. Dr.", "evidence": [{"fields": ["name", "academic_title"], "source": U, "quote": "Prof. Dr. Anna Muster"}]},
+    {"type": "offering", "module": "IB040", "semester": "WiSe 2026/27", "programs": ["IF"], "lecturers": [{"name": "Anna Muster", "role": "examiner"}],
+     "exam_form": "Klausur", "exam_duration_min": 90, "aids": "…", "evidence": [{"fields": ["exam_form", "exam_duration_min"], "source": U, "page": 1, "quote": "Klausur 90 min"}]},
+    {"type": "topics", "module": "IB040", "source": U, "kind": "exercise_sheet", "lecturer": "Anna Muster", "semester": "SoSe 2025",
+     "items": [{"topic": "partial_integration", "page": 2, "quote": "partielle Integration", "occurrences": 3, "emphasis": 3}]},
+    {"type": "exam", "module": "IB040", "title": "Übungsklausur Mathematik II", "exam_type": "official_practice_exam", "lecturer": "Anna Muster", "semester": "SoSe 2021",
+     "duration_min": 90, "points": 90, "access": "public", "questions": [{"number": "1a", "description": "Bestimmtes Integral mit partieller Integration berechnen", "points": 5,
+     "difficulty": 2, "task_types": ["calculation"], "topics": [{"topic": "partial_integration", "role": "main"}], "page": 1}],
+     "evidence": [{"fields": ["title", "duration_min"], "source": U, "page": 1, "quote": "Bearbeitungszeit 90 Minuten"}]},
+    {"type": "conflict", "module": "IB040", "description": "Handbuch SoSe 2026 nennt 7 ECTS, SPO 2020 nennt 8 ECTS", "status": "open"},
+]}
 
 
 def out(x) -> None:
@@ -53,13 +55,13 @@ def cmd_uni(con, a):
             ts = store.tasks(con, [u["id"]])
             out(f"{u['slug']:45} {u['state'] or '?':22} Aufgaben fertig: {sum(t['status'] == 'done' for t in ts)}/{len(ts)}")
     else:
-        from .db import loads
+        from .db import SCOPE, TABLES, rows
         u = store.resolve(con, a.ref or a.uni or a.name or "")
-        d = loads(u)
-        for t in ("professors", "modules", "exams"):
-            d[t] = [{k: v for k, v in loads(r).items() if v is not None and k not in ("key", "university_id", "updated_at")}
-                    for r in con.execute(f"SELECT * FROM {t} WHERE university_id=? ORDER BY id", (u["id"],))]
-        out(d)
+        hide = ("key", "university_id", "updated_at", "created_at")
+        for t, q in SCOPE.items():
+            for r in rows(con, f"SELECT * FROM {TABLES[t]} WHERE id IN ({q})", (u["id"],)):
+                if not a.type or a.type == t:
+                    out(f"{t} " + json.dumps({k: v for k, v in r.items() if v not in (None, [], "") and k not in hide}, ensure_ascii=False))
 
 
 def cmd_state(con, a):
@@ -87,16 +89,16 @@ def cmd_source(con, a):
             out({"id": add_source(con, a.url, u["id"], a.type, a.title), "url": a.url})
     elif a.action in ("done", "skip"):
         with tx(con):
-            n = con.execute("UPDATE sources SET status=?,error=? WHERE url=?",
-                            ("analyzed" if a.action == "done" else "skipped", a.note, a.url)).rowcount
+            n = con.execute("UPDATE sources SET status=?,note=? WHERE url=? OR id=?",
+                            ("analyzed" if a.action == "done" else "skipped", a.note, a.url, int(a.url) if a.url.isdigit() else -1)).rowcount
         if not n:
             raise store.UserError("Quelle unbekannt")
         out("ok")
     else:
         ids = [u["id"] for u in scope(con, a)]
-        for r in con.execute("SELECT * FROM sources ORDER BY id"):
+        for r in con.execute("SELECT s.*,d.pages,d.path FROM sources s LEFT JOIN documents d ON d.id=s.document_id ORDER BY s.id"):
             if r["university_id"] in ids and (not a.status or r["status"] == a.status) and (not a.type or r["type"] == a.type):
-                out(f"[{r['status']}] {r['type'] or '-'} | {r['title'] or '-'} | {r['pages'] or '?'} S. | {r['url']}" + (f" | {r['error']}" if r["error"] else ""))
+                out(f"{r['id']} [{r['status']}] {r['type'] or '-'} | {r['title'] or '-'} | {r['pages'] or '?'} S. | {r['url']}" + (f" | {r['error'] or r['note']}" if r["error"] or r["note"] else ""))
 
 
 def cmd_fetch(con, a):
@@ -107,7 +109,7 @@ def cmd_fetch(con, a):
     for url in a.urls:
         try:
             r = fetch(con, url, uid, a.type, a.render, a.refresh, a.ocr)
-            out({k: r[k] for k in ("id", "url", "title", "status", "method", "pages", "ocr_pages", "cached")})
+            out({k: r.get(k) for k in ("id", "url", "title", "status", "method", "pages", "ocr_pages", "cached", "duplicate")})
         except FetchError as e:
             bad += 1
             out({"url": url, "status": "failed", "error": str(e)})
@@ -117,7 +119,8 @@ def cmd_fetch(con, a):
 
 def _source(con, ref):
     from .store import UserError
-    r = con.execute("SELECT * FROM sources WHERE url=? OR id=?", (ref, int(ref) if ref.isdigit() else -1)).fetchone()
+    r = con.execute("SELECT s.*,d.text_path,d.path,d.pages FROM sources s LEFT JOIN documents d ON d.id=s.document_id WHERE s.url=? OR s.id=?",
+                    (ref, int(ref) if ref.isdigit() else -1)).fetchone()
     if ref.startswith("http") and not (r and r["text_path"]):
         from .fetch import FetchError, fetch
         try:
@@ -143,12 +146,12 @@ def cmd_text(con, a):
     from .store import UserError
     src = _source(con, a.ref)
     if a.tables:
-        if not src["local_path"].endswith(".pdf"):
+        if not src["path"].endswith(".pdf"):
             raise UserError("--tables geht nur bei PDFs")
         todo = [p for p in sorted(_pageset(a.pages or "1-")) if p <= src["pages"]]
         for p in todo[:10]:
             out(f"=== Tabellen Seite {p} von {src['pages']} ===")
-            out(tables(config.DOWNLOADS / src["local_path"], p))
+            out(tables(config.DOCUMENTS / src["path"], p))
         if len(todo) > 10:
             out(f"[weiter mit --pages {todo[10]}-]")
         return
@@ -178,7 +181,7 @@ def cmd_text(con, a):
 def cmd_links(con, a):
     from .extract import extract_links
     src = _source(con, a.ref)
-    p = config.DOWNLOADS / src["local_path"]
+    p = config.DOCUMENTS / src["path"]
     if p.suffix != ".html":
         raise SystemExit("Nur für HTML-Seiten")
     for ln in extract_links(p.read_bytes(), src["url"]):
@@ -219,12 +222,13 @@ def cmd_task(con, a):
             raise store.UserError("--note fehlt: kurz festhalten, was gefunden wurde und was fehlt")
         out(store.finish(con, ids[0], a.phase, "done" if a.action == "done" else "failed", a.note))
     elif a.action == "reopen":
-        with tx(con):
-            con.execute("UPDATE tasks SET status='pending',attempts=0,claimed_by=NULL,lease_until=NULL,updated_at=? "
-                        "WHERE university_id=? AND phase=?", (now(), ids[0], a.phase))
+        store.reopen(con, ids[0], a.phase, a.scope)
         out("ok")
     else:
         out(store.resume(con, ids, a.force, a.phase))
+    if a.action in ("done", "fail", "reopen", "resume", "plan"):
+        from . import progress
+        progress.write(con)
 
 
 def cmd_validate(con, a):
@@ -239,25 +243,90 @@ def cmd_review(con, a):
     from . import store
     if a.action == "list":
         for u in scope(con, a):
-            todo = store.open_evidence(con, u["id"])
+            todo = [e for e in store.open_evidence(con, u["id"]) if not a.grep or re.search(a.grep, e["label"] + " " + e["url"], re.I)]
             if len(todo) > a.limit:
-                out(f"{u['slug']}: {a.limit} von {len(todo)} offenen Belegen (mehr mit --limit)")
+                out(f"{u['slug']}: {a.limit} von {len(todo)} offenen Belegen (mehr mit --limit oder --grep)")
             for e in todo[:a.limit]:
-                out(f"#{e['id']} {e['entity_type']}#{e['entity_id']}.{e['field']} = {e['value']}\n"
-                    f"    [{e['quote_check']}] S.{e['page'] or '-'} {e['version'] or 'ohne Stand'} | {e['url']}\n    „{e['quote']}“")
+                out(f"#{e['ref']} {e['label']}\n    [{e['quote_check']}] Quelle {e['source_id']} S.{e['page'] or '-'} {e.get('semester') or ''} | {e['url']}\n    „{e['quote']}“")
     else:
-        if not a.ids:
-            raise store.UserError("--ids fehlt")
+        if not a.ids or not re.fullmatch(r"t?\d+(-t?\d+)?(,t?\d+(-t?\d+)?)*", a.ids):
+            raise store.UserError("--ids angeben, z. B. 3,7-9 für Feldbelege oder t4,t6-t12 für Themenbelege")
         if a.action == "rejected" and not a.note:
             raise store.UserError("--note mit Begründung fehlt")
-        if re.search(r"-(,|$)", a.ids):
-            raise store.UserError("--ids braucht geschlossene Bereiche, z. B. 3,7-9")
-        out(store.review(con, sorted(_pageset(a.ids)), a.action, a.note))
+        ids = []
+        for part in a.ids.split(","):
+            x, _, y = part.partition("-")
+            pre = "t" if x.startswith("t") else ""
+            ids += [f"{pre}{i}" for i in range(int(x.lstrip("t")), int((y or x).lstrip("t")) + 1)]
+        # Bereiche dürfen Lücken und bereits geprüfte Belege enthalten, aber nur diese Hochschule betreffen.
+        ok = {e["ref"] for u in scope(con, a) for e in [*({"ref": str(e["id"])} for e in store.evidence(con, u["id"])), *({"ref": f"t{t['id']}"} for t in store.topic_evidence(con, u["id"]))]}
+        out(store.review(con, [i for i in ids if i in ok], a.action, a.note))
+
+
+def cmd_topics(con, a):
+    from rapidfuzz import fuzz
+    from .store import catalog
+    from .textutil import fold
+    q = fold(a.query or "")
+    hits = []
+    for t in catalog().values():
+        names = [t["id"], t["title"]["de"], t["title"]["en"], *t["synonyms"]]
+        sc = max(100 if q in fold(n) else fuzz.ratio(q, fold(n)) for n in names) if q else 100
+        if sc >= 72:
+            hits.append((sc, t))
+    for _, t in sorted(hits, key=lambda x: -x[0]) if q else hits:
+        out(f"{t['id']} | {t['title']['de']}" + (f" | {'; '.join(t['synonyms'])}" if q else ""))
+    if not hits:
+        out("Kein Thema gefunden. Fehlt es wirklich, in der Antwort an die Koordination melden, nicht erfinden.")
+
+
+def cmd_doc(con, a):
+    from . import archive, store
+    if a.action == "file":
+        out(archive.file(con, store.resolve(con, a.uni), a.ref, module=a.module, lecturer=a.lecturer, program=a.program, type=a.type, semester=a.semester,
+                         title=a.title, published=a.published, quality=a.quality, license=a.license, rights=a.rights, notes=a.note))
+    elif a.action == "import":
+        from .fetch import import_local
+        if not a.type:
+            raise store.UserError("--type fehlt, z. B. probeklausur, altklausur, uebungsblatt, skript")
+        r = import_local(con, Path(a.ref).expanduser(), store.resolve(con, a.uni)["id"], a.type, a.title)
+        out({k: r.get(k) for k in ("id", "url", "title", "pages", "ocr_pages", "duplicate")})
+    else:
+        ids = [u["id"] for u in scope(con, a)]
+        for r in con.execute("SELECT d.*,(SELECT GROUP_CONCAT(id) FROM sources WHERE document_id=d.id) AS src FROM documents d ORDER BY path"):
+            if r["university_id"] in ids and (a.all or not r["path"].startswith("_cache") or r["path"].endswith(".pdf")):
+                out(f"{r['id']} (Quelle {r['src']}) | {r['type']} | {r['semester'] or '-'} | {r['pages']} S. | {r['quality'] or 'OHNE METADATEN'} | {r['rights']} | {r['path']}")
+
+
+def cmd_module(con, a):
+    from . import store
+    u = store.resolve(con, a.uni)
+    m = store.find_module(con, u["id"], a.ref)
+    with tx(con):
+        con.execute("UPDATE modules SET status=?,updated_at=? WHERE id=?", (a.status, now(), m["id"]))
+    out("ok")
+
+
+def cmd_profiles(con, a):
+    from .profiles import build
+    for u in scope(con, a):
+        out({"university": u["slug"], "profiles": build(con, u["id"])})
+
+
+def cmd_progress(con, a):
+    from . import progress
+    out(progress.write(con))
 
 
 def cmd_export(con, a):
     from .export import export
-    out(export(con, scope(con, a), Path(a.out).resolve(), a.include_open, not a.no_xlsx))
+    out(export(con, scope(con, a), Path(a.out).resolve()))
+
+
+def cmd_dashboard(con, a):
+    from .dashboard import serve
+    con.close()
+    serve(a.port)
 
 
 def cmd_doctor(con, a):
@@ -290,7 +359,7 @@ def cmd_doctor(con, a):
 
 def main() -> None:
     from .fetch import FetchError
-    from .store import PHASES, SOURCE_TYPES, UserError
+    from .store import MODULE_STATUS, PHASES, SOURCE_TYPES, UserError
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # "| head" ohne Fehlermeldung
     p = argparse.ArgumentParser(prog="./research")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -306,9 +375,9 @@ def main() -> None:
 
     o = lambda *n, **kw: (n, kw)
     add("doctor", cmd_doctor, scoped=False)
-    add("schema", cmd_schema, o("--type", choices=["university", "professor", "module", "exam"]), scoped=False)
+    add("schema", cmd_schema, o("--type", choices=["university", "program", "regulation", "module", "module_version", "lecturer", "offering", "exam", "topics", "conflict"]), scoped=False)
     add("uni", cmd_uni, o("action", choices=["add", "list", "show"]), o("ref", nargs="?"), o("--name"), o("--short"), o("--alias", action="append"),
-        o("--city"), o("--website"), o("--kind"))
+        o("--city"), o("--website"), o("--kind"), o("--type"))
     add("state", cmd_state, o("state"), o("--source"), o("--expected", type=int), o("--note"), scoped=False)
     add("source", cmd_source, o("action", choices=["add", "list", "done", "skip"]), o("url", nargs="?"),
         o("--type", choices=list(SOURCE_TYPES)), o("--title"), o("--status"), o("--note"))
@@ -319,10 +388,19 @@ def main() -> None:
     add("links", cmd_links, o("ref"), o("--grep"), scoped=False)
     add("save", cmd_save, o("file"), scoped=False)
     add("task", cmd_task, o("action", choices=["plan", "status", "next", "claim", "done", "fail", "reopen", "resume"]),
-        o("--phase", choices=list(PHASES)), o("--by", default="agent"), o("--note"), o("--limit", type=int, default=5), o("--force", action="store_true"))
+        o("--phase", choices=list(PHASES)), o("--by", default="agent"), o("--note"), o("--scope", help="konkreter Auftrag für die Phase"), o("--limit", type=int, default=5), o("--force", action="store_true"))
     add("validate", cmd_validate)
-    add("review", cmd_review, o("action", choices=["list", "verified", "rejected"]), o("--ids"), o("--note"), o("--limit", type=int, default=60))
-    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "app")), o("--include-open", action="store_true"), o("--no-xlsx", action="store_true"))
+    add("review", cmd_review, o("action", choices=["list", "verified", "rejected"]), o("--ids"), o("--note"), o("--grep"), o("--limit", type=int, default=60))
+    add("topics", cmd_topics, o("query", nargs="?"), scoped=False)
+    add("doc", cmd_doc, o("action", choices=["file", "import", "list"]), o("ref", nargs="?"), o("--type", choices=list(SOURCE_TYPES)), o("--module"), o("--lecturer"),
+        o("--program"), o("--semester"), o("--title"), o("--published"), o("--license"), o("--note"), o("--all", action="store_true"),
+        o("--quality", choices=["official_university", "official_lecturer", "verified_teaching", "verified_exam", "third_party", "student_protocol", "unverified"]),
+        o("--rights", choices=["free_license", "public_official", "public_unlicensed", "unclear", "restricted"]))
+    add("module", cmd_module, o("ref"), o("status", choices=MODULE_STATUS))
+    add("profiles", cmd_profiles)
+    add("progress", cmd_progress, scoped=False)
+    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")))
+    add("dashboard", cmd_dashboard, o("--port", type=int, default=8765), scoped=False)
     a = p.parse_args()
     con = connect()
     try:

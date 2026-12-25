@@ -7,25 +7,30 @@ from functools import lru_cache
 from pydantic import ValidationError
 
 from . import config
-from .db import TABLES, dumps, now, tx
+from .db import SCOPE, TABLES, dumps, log, now, rows, tx
 from .extract import load_text
 from .fetch import add_source
 from .models import KINDS, Payload
 from .textutil import person_key, quote_in_text, semester_key, slugify
 
 # Reihenfolge: Aufgaben höheren Rangs starten erst, wenn niedrigere fertig sind.
-PHASES = {"overview": 0, "documents": 1, "professors": 1, "exams": 1, "review": 2}
-PHASE_AGENT = {"overview": "university-researcher", "documents": "document-analyzer",
-               "professors": "professor-researcher", "exams": "exam-researcher", "review": "quality-reviewer"}
+PHASES = {"overview": 0, "documents": 1, "professors": 1, "materials": 2, "exams": 2, "review": 3}
+PHASE_AGENT = {"overview": "university-researcher", "documents": "document-analyzer", "professors": "professor-researcher",
+               "materials": "material-analyst", "exams": "exam-researcher", "review": "quality-reviewer"}
 SOURCE_TYPES = {
-    "modulhandbuch": "documents", "spo": "documents",
-    "pruefungsplan": "exams", "hilfsmittel": "exams", "altklausur": "exams", "probeklausur": "exams",
-    "formelsammlung": "exams",
-    "website": None, "profil": None, "verzeichnis": None, "sonstige": None,
+    "modulhandbuch": "documents", "spo": "documents", "studienplan": "documents",
+    "pruefungsplan": "exams", "hilfsmittel": "exams", "pruefungshinweise": "exams", "altklausur": "exams",
+    "probeklausur": "exams", "uebungsklausur": "exams", "gedaechtnisprotokoll": "exams",
+    "skript": "materials", "folien": "materials", "uebungsblatt": "materials", "musterloesung": "materials",
+    "tutorium": "materials", "lehrseite": "materials", "lernmaterial": "materials", "formelsammlung": "materials",
+    "vorlesungsverzeichnis": None, "stundenplan": None, "website": None, "profil": None, "verzeichnis": None, "sonstige": None,
 }
+MODULE_STATUS = ["pending", "researching", "documents_found", "downloading", "analyzing", "validating", "completed", "partial", "needs_review", "blocked"]
 LEASE_MIN = 45
 MAX_ATTEMPTS = 3
-REQUIRED = {"professors": {"name"}, "modules": {"name", "program"}, "exams": {"title", "kind"}, "universities": {"name"}}
+REQUIRED = {"university": {"name"}, "program": {"name", "degree"}, "regulation": {"title"}, "module": {"name"},
+            "module_version": {"version"}, "lecturer": {"name"}, "offering": {"semester"}, "exam": {"title", "exam_type"}}
+NUMERIC = {"ects", "sws", "workload_h", "exam_duration_min", "duration_min", "points", "duration_semesters"}
 
 
 class UserError(Exception):
@@ -52,16 +57,16 @@ def add_university(con, name, **f) -> dict:
     if f.get("state") and f["state"] not in config.STATES:
         raise UserError(f"Unbekanntes Bundesland: {f['state']}")
     aliases = f.pop("aliases", None) or []
+    u = None
     for probe in [name, *aliases]:
         try:
             u = resolve(con, probe)
             break
         except UserError:
-            u = None
+            pass
     with tx(con):
         if u is None:
-            con.execute("INSERT INTO universities(slug,name,created_at,updated_at) VALUES(?,?,?,?)",
-                        (slugify(name), name, now(), now()))
+            con.execute("INSERT INTO universities(slug,name,created_at,updated_at) VALUES(?,?,?,?)", (slugify(name), name, now(), now()))
             u = dict(con.execute("SELECT * FROM universities WHERE slug=?", (slugify(name),)).fetchone())
         elif slugify(name) != slugify(u["name"]):
             aliases = [*aliases, name]
@@ -73,22 +78,47 @@ def add_university(con, name, **f) -> dict:
     return dict(con.execute("SELECT * FROM universities WHERE id=?", (u["id"],)).fetchone())
 
 
-# --- Speichern -------------------------------------------------------------
+# --- Auflösen von Modulen und Personen --------------------------------------
 
 _ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
 
 
-def _title_key(s: str | None) -> str:
+def title_key(s: str | None) -> str:
     return "-".join(_ROMAN.get(p, p) for p in slugify(s or "").split("-"))
 
 
-def _key(rec) -> str:
-    if rec.type == "professor":
-        return person_key(rec.name)
-    if rec.type == "module":
-        return f"{_title_key(rec.name)}|{_title_key(rec.program)}"
-    return "|".join([rec.kind, _title_key(rec.title), _title_key(rec.program), slugify(rec.version or "")])
+def find_module(con, uni_id: int, ref: str) -> dict:
+    k = title_key(ref)
+    ms = rows(con, "SELECT * FROM modules WHERE university_id=?", (uni_id,))
+    hits = [m for m in ms if title_key(m["code"]) == k and m["code"]] \
+        or [m for m in ms if k == title_key(m["name"]) or k in {title_key(a) for a in m["aliases"] or []}]
+    if len(hits) == 1:
+        return hits[0]
+    known = ", ".join(f"{m['code'] or '-'} {m['name']}" for m in (hits or ms)[:25])
+    raise UserError(f"Modul '{ref}' {'mehrdeutig, bitte Code angeben' if hits else 'nicht angelegt'}. Vorhanden: {known or 'keine'}")
 
+
+def find_lecturer(con, uni_id: int, name: str) -> dict | None:
+    """Voller Name, oder Nachname, wenn er an der Hochschule eindeutig ist."""
+    k = person_key(name)
+    ls = rows(con, "SELECT * FROM lecturers WHERE university_id=?", (uni_id,))
+    hits = [x for x in ls if x["key"] == k] or ([x for x in ls if x["key"].split("-")[-1] == k] if k and "-" not in k else [])
+    return hits[0] if len(hits) == 1 else None
+
+
+def topic_ids() -> set[str]:
+    return set(catalog())
+
+
+@lru_cache(maxsize=1)
+def catalog() -> dict[str, dict]:
+    p = config.CATALOG / "mathematics_topics.json"
+    if not p.exists():
+        raise UserError("catalog/mathematics_topics.json fehlt. Erzeugen mit scripts/build_math_catalog.py")
+    return {t["id"]: t for t in json.loads(p.read_text(encoding="utf-8"))["subtopics"]}
+
+
+# --- Belege ----------------------------------------------------------------
 
 @lru_cache(maxsize=64)
 def _pages(text_path: str):
@@ -100,8 +130,7 @@ def check_quote(text_path: str | None, page: int | None, quote: str) -> tuple[st
     if not text_path or not (config.TEXTS / text_path).exists():
         return "unchecked", page
     pages = _pages(text_path)
-    order = sorted(pages, key=lambda p: abs(p["page"] - (page or 1)))
-    for p in order:
+    for p in sorted(pages, key=lambda p: abs(p["page"] - (page or 1))):
         if quote_in_text(quote, p["text"]):
             return "passed", p["page"]
     for a, b in zip(pages, pages[1:]):  # Zitat über einen Seitenumbruch
@@ -110,66 +139,21 @@ def check_quote(text_path: str | None, page: int | None, quote: str) -> tuple[st
     return "failed", None
 
 
-def _topic_ids() -> set[str]:
-    return {t["id"] for t in json.loads(config.APP_TOPICS.read_text(encoding="utf-8"))["topics"]}
-
-
-def save(con, raw: str) -> dict:
-    """Alles oder nichts: ein falsches Zitat verwirft die ganze Lieferung mit Begründung."""
-    try:
-        payload = Payload.model_validate_json(raw)
-    except ValidationError as e:
-        raise UserError(_fmt(e, "payload")) from e
-    uni = resolve(con, payload.university)
-    recs, errors, warnings, topic_ids = [], [], [], _topic_ids()
-    for i, r in enumerate(payload.records):
-        cls = KINDS.get(r.get("type"))
-        if not cls:
-            errors.append(f"records[{i}]: type muss eines sein von {', '.join(KINDS)}")
-            continue
-        try:
-            rec = cls.model_validate(r)
-        except ValidationError as e:
-            errors.append(_fmt(e, f"records[{i}]"))
-            continue
-        bad = set(getattr(rec, "app_topics", None) or []) - topic_ids
-        if bad:
-            errors.append(f"records[{i}]: unbekannte app_topics {sorted(bad)}")
-        checked = []
-        for j, ev in enumerate(rec.evidence):
-            src = con.execute("SELECT * FROM sources WHERE url=?", (str(ev.source),)).fetchone() \
-                or con.execute("SELECT * FROM sources WHERE url=?", (str(ev.source).rstrip("/"),)).fetchone()
-            state, page = check_quote(src["text_path"] if src else None, ev.page, ev.quote)
-            where = f"records[{i}].evidence[{j}]"
-            if state == "failed":
-                errors.append(f"{where}: Zitat steht nicht im Dokument: {ev.quote[:90]!r}")
-            elif state == "unchecked":
-                warnings.append(f"{where}: Quelle nicht lokal abgerufen, Zitat ungeprüft. Besser: ./research fetch URL")
-            elif ev.page and page != ev.page:
-                warnings.append(f"{where}: Seite korrigiert {ev.page} -> {page}")
-            for f in ev.fields:
-                v = getattr(rec, f)
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and not _number_in(v, ev.quote):
-                    warnings.append(f"{where}: Wert {f}={v} steht nicht im Zitat")
-            checked.append((src["url"] if src else str(ev.source), ev, state, page))
-        recs.append((rec, checked))
-    if errors:
-        raise UserError("Nichts gespeichert.\n- " + "\n- ".join(errors))
-    result = []
-    with tx(con):
-        for rec, checked in recs:
-            result.append(_upsert(con, uni["id"], rec, checked))
-    return {"saved": result, "warnings": warnings}
-
-
-def _fmt(e: ValidationError, where: str) -> str:
-    return "; ".join(f"{where}.{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+def _source(con, url) -> dict | None:
+    q = "SELECT s.*,d.text_path FROM sources s LEFT JOIN documents d ON d.id=s.document_id WHERE s.url=?"
+    r = con.execute(q, (str(url),)).fetchone() or con.execute(q, (str(url).rstrip("/"),)).fetchone()
+    return dict(r) if r else None
 
 
 _ORDINALS = {1: "erste", 2: "zweite", 3: "dritte", 4: "vierte", 5: "fünfte", 6: "sechste", 7: "siebte", 8: "achte"}
 
 
-def _number_in(v, quote: str) -> bool:
+SUMS = {"sws", "workload_h"}  # Handbücher nennen oft nur die Anteile, z. B. "5 SWS … 2 SWS Übungen"
+
+
+def number_in(v, quote: str, field: str = "") -> bool:
+    if field in SUMS and abs(sum(int(n) for n in re.findall(r"(?<![\d,.])\d{1,4}(?![\d,.])", quote)) - v) < .01:
+        return True
     if v in _ORDINALS and re.search(rf"\b{_ORDINALS[v]}[nrms]?\b", quote, re.I):  # "im ersten Studiensemester"
         return True
     forms = {f"{v:g}", f"{v:g}".replace(".", ",")}
@@ -178,70 +162,269 @@ def _number_in(v, quote: str) -> bool:
     return any(re.search(rf"(?<![\d,.]){re.escape(f)}(?!\d)", quote) for f in forms)
 
 
-def _upsert(con, uni_id, rec, checked) -> dict:
-    table = TABLES[rec.type]
-    data = {k: dumps(v) for k, v in rec.model_dump(exclude={"type", "evidence"}).items() if v not in (None, [], "")}
-    if rec.type == "university":
-        data.pop("version", None)
-        eid, action = uni_id, "aktualisiert"
-    else:
-        key = _key(rec)
-        row = con.execute(f"SELECT * FROM {table} WHERE university_id=? AND key=?", (uni_id, key)).fetchone()
-        if row is None:
-            cols = ["university_id", "key", "updated_at", *data]
-            cur = con.execute(f"INSERT INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
-                              (uni_id, key, now(), *data.values()))
-            eid, action, data = cur.lastrowid, "neu", {}
+# --- Speichern -------------------------------------------------------------
+
+def save(con, raw: str) -> dict:
+    """Alles oder nichts: ein falsches Zitat verwirft die ganze Lieferung mit Begründung."""
+    try:
+        payload = Payload.model_validate_json(raw)
+    except ValidationError as e:
+        raise UserError(_fmt(e, "payload")) from e
+    uni = resolve(con, payload.university)
+    recs, errors, warnings = [], [], []
+    for i, r in enumerate(payload.records):
+        where = f"records[{i}]"
+        cls = KINDS.get(r.get("type"))
+        if not cls:
+            errors.append(f"{where}: type muss eines sein von {', '.join(KINDS)}")
+            continue
+        try:
+            rec = cls.model_validate(r)
+        except ValidationError as e:
+            errors.append(_fmt(e, where))
+            continue
+        checked = []
+        if rec.type == "topics":
+            evs = [(j, str(rec.source), it.page, it.quote, it) for j, it in enumerate(rec.items)]
+            bad = {it.topic for it in rec.items} - topic_ids()
         else:
-            eid, action = row["id"], "aktualisiert"
-            old, new = semester_key(row["version"]), semester_key(rec.version)
-            if old > new:  # Älterer oder undatierter Stand überschreibt keinen neueren.
-                action, data = "nur Belege (neuerer Stand vorhanden)", {}
+            evs = [(j, str(e.source), e.page, e.quote, e) for j, e in enumerate(getattr(rec, "evidence", []))]
+            bad = {t.topic for q in (getattr(rec, "questions", None) or []) for t in q.topics} - topic_ids()
+        if bad:
+            errors.append(f"{where}: unbekannte Themen-IDs {sorted(bad)}. Suchen mit: ./research topics BEGRIFF")
+        for j, url, page, quote, obj in evs:
+            src = _source(con, url)
+            state, found = check_quote(src["text_path"] if src else None, page, quote)
+            at = f"{where}.{'items' if rec.type == 'topics' else 'evidence'}[{j}]"
+            if state == "failed":
+                errors.append(f"{at}: Zitat steht nicht im Dokument: {quote[:90]!r}")
+            elif state == "unchecked":
+                warnings.append(f"{at}: Quelle nicht lokal abgerufen, Zitat ungeprüft. Besser: ./research fetch URL")
+            elif page and found != page:
+                warnings.append(f"{at}: Seite korrigiert {page} -> {found}")
+            if rec.type != "topics":
+                for f in set(obj.fields) & NUMERIC:
+                    if not number_in(getattr(rec, f), quote, f):
+                        warnings.append(f"{at}: Wert {f}={getattr(rec, f):g} steht nicht im Zitat")
+            checked.append((src["url"] if src else url, obj, state, found))
+        recs.append((rec, checked))
+    if errors:
+        raise UserError("Nichts gespeichert.\n- " + "\n- ".join(errors))
+    with tx(con):
+        result = [_store(con, uni, rec, checked, warnings) for rec, checked in recs]
+        log(con, "Gespeichert: " + ", ".join(f"{r['type']} {r['label']}" for r in result)[:400], uni["id"])
+    return {"saved": result, "warnings": warnings}
+
+
+def _fmt(e: ValidationError, where: str) -> str:
+    return "; ".join(f"{where}.{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+
+
+def _overridden(con, typ: str, key: str) -> set[str]:
+    return {r["field"] for r in con.execute("SELECT field FROM overrides WHERE entity_type=? AND entity_key=?", (typ, key))}
+
+
+def entity_key(typ: str, row: dict) -> str:
+    """Stabiler Schlüssel für manuelle Korrekturen, unabhängig von internen IDs."""
+    if typ == "module_version":
+        return f"{row['module_id']}|{row['version']}"
+    return row.get("slug") or f"{row.get('university_id') or row.get('module_id')}|{row['key']}"
+
+
+def _put(con, typ: str, unique: dict, data: dict, warnings: list) -> tuple[int, str]:
+    """Einfügen oder ergänzen. Manuell korrigierte Felder bleiben unangetastet."""
+    table = TABLES[typ]
+    data = {k: dumps(v) for k, v in data.items() if v not in (None, [], "")}
+    row = con.execute(f"SELECT * FROM {table} WHERE " + " AND ".join(f"{k}=?" for k in unique), tuple(unique.values())).fetchone()
+    if row is None:
+        cols = {**unique, **data, "updated_at": now()}
+        cur = con.execute(f"INSERT INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", tuple(cols.values()))
+        return cur.lastrowid, "neu"
+    locked = _overridden(con, typ, entity_key(typ, dict(row))) & data.keys()
+    if locked:
+        warnings.append(f"{typ} {row['id']}: manuell korrigierte Felder nicht überschrieben: {', '.join(sorted(locked))}")
+        data = {k: v for k, v in data.items() if k not in locked}
     if data:
-        con.execute(f"UPDATE {table} SET {','.join(k + '=?' for k in data)},updated_at=? WHERE id=?",
-                    (*data.values(), now(), eid))
-    version = rec.version or ""
+        con.execute(f"UPDATE {table} SET {','.join(k + '=?' for k in data)},updated_at=? WHERE id=?", (*data.values(), now(), row["id"]))
+    return row["id"], "aktualisiert"
+
+
+def _program(con, uid: int, name: str, degree: str, warnings: list) -> int:
+    return _put(con, "program", {"university_id": uid, "key": f"{title_key(name)}|{slugify(degree)}"}, {"name": name, "degree": degree}, warnings)[0]
+
+
+def _store(con, uni: dict, rec, checked, warnings) -> dict:
+    uid, typ = uni["id"], rec.type
+    d = rec.model_dump(exclude={"type", "evidence"}, exclude_none=True)
+    if typ == "conflict":
+        mid = find_module(con, uid, rec.module)["id"] if rec.module else None
+        con.execute("INSERT INTO conflicts(university_id,module_id,description,status,resolution,created_at) VALUES(?,?,?,?,?,?) "
+                    "ON CONFLICT DO UPDATE SET status=excluded.status,resolution=excluded.resolution",
+                    (uid, mid, rec.description, rec.status, rec.resolution, now()))
+        return {"type": typ, "label": rec.description[:60], "action": rec.status}
+    if typ == "topics":
+        return _store_topics(con, uid, rec, checked)
+    if typ == "university":
+        label, unique = uni["slug"], {"slug": uni["slug"]}
+        if "aliases" in d:
+            d["aliases"] = sorted(set(json.loads(uni["aliases"])) | set(d["aliases"]))
+    elif typ == "program":
+        label, unique = rec.name, {"university_id": uid, "key": f"{title_key(rec.name)}|{slugify(rec.degree)}"}
+    elif typ == "regulation":
+        label, unique = rec.title, {"university_id": uid, "key": f"{title_key(rec.title)}|{title_key(rec.program)}"}
+    elif typ == "lecturer":
+        label, unique = rec.name, {"university_id": uid, "key": person_key(rec.name)}
+    elif typ == "module":
+        label = f"{rec.code or ''} {rec.name}".strip()
+        try:
+            unique = {"id": find_module(con, uid, rec.code or rec.name)["id"]}
+        except UserError as e:
+            if "mehrdeutig" in str(e):
+                raise
+            unique = {"university_id": uid, "key": f"{title_key(rec.code)}|{title_key(rec.name)}"}
+        programs = d.pop("programs", [])
+    else:
+        module = find_module(con, uid, rec.module)
+        d.pop("module")
+        label = module["name"]
+        if typ == "module_version":
+            unique = {"module_id": module["id"], "version": rec.version}
+        elif typ == "offering":
+            # Parallelveranstaltungen eines Semesters unterscheiden sich durch Studiengänge oder Prüfende.
+            who = sorted(person_key(x.name) for x in rec.lecturers or [] if x.role != "responsible")
+            key = "|".join([slugify(rec.semester), "+".join(sorted(slugify(p) for p in rec.programs or [])) or "+".join(who)])
+            unique, label = {"module_id": module["id"], "key": key}, f"{label} {rec.semester}"
+        else:
+            unique = {"module_id": module["id"], "key": "|".join([rec.exam_type, title_key(rec.title), slugify(rec.semester or "")])}
+            label = rec.title
+            questions = d.pop("questions", [])
+            person = find_lecturer(con, uid, d.pop("lecturer")) if "lecturer" in d else None
+            if rec.lecturer and not person:
+                raise UserError(f"Lehrperson '{rec.lecturer}' nicht angelegt. Zuerst als lecturer speichern.")
+            d["lecturer_id"] = person["id"] if person else None
+            first = _source(con, checked[0][0])
+            d["source_id"] = first["id"] if first else None
+    if typ in ("module_version", "offering"):
+        d.pop(next(iter(k for k in unique if k != "module_id")), None)
+    eid, action = _put(con, typ, unique, d, warnings)
+    if typ == "module":
+        for p in programs:
+            pid = _program(con, uid, p["name"], p["degree"], warnings)
+            con.execute("INSERT INTO module_programs(module_id,program_id,semester,mandatory) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET "
+                        "semester=COALESCE(excluded.semester,semester),mandatory=COALESCE(excluded.mandatory,mandatory)",
+                        (eid, pid, p.get("semester"), p.get("mandatory")))
+    if typ == "offering":
+        for x in rec.lecturers or []:
+            person = find_lecturer(con, uid, x.name)
+            con.execute("INSERT INTO offering_lecturers(offering_id,name,role,lecturer_id) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET lecturer_id=excluded.lecturer_id",
+                        (eid, person["name"] if person else x.name, x.role, person["id"] if person else None))
+    if typ == "lecturer":  # Früher nur namentlich erfasste Einsätze nachträglich verknüpfen
+        for r in con.execute("SELECT o.offering_id,o.name,o.role FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id "
+                             "JOIN modules m ON m.id=f.module_id WHERE m.university_id=? AND o.lecturer_id IS NULL", (uid,)).fetchall():
+            p = find_lecturer(con, uid, r["name"])
+            if p:
+                con.execute("DELETE FROM offering_lecturers WHERE offering_id=? AND name=? AND role=?", tuple(r))
+                con.execute("INSERT OR IGNORE INTO offering_lecturers VALUES(?,?,?,?)", (r["offering_id"], p["name"], r["role"], p["id"]))
+    if typ == "exam" and questions:
+        con.execute("DELETE FROM exam_questions WHERE exam_id=?", (eid,))
+        for q in questions:
+            qid = con.execute("INSERT INTO exam_questions(exam_id,number,description,points,difficulty,minutes,task_types,methods,page) VALUES(?,?,?,?,?,?,?,?,?)",
+                              (eid, q["number"], q["description"], q.get("points"), q.get("difficulty"), q.get("minutes"),
+                               dumps(q.get("task_types", [])), dumps(q.get("methods", [])), q.get("page"))).lastrowid
+            con.executemany("INSERT OR IGNORE INTO question_topics VALUES(?,?,?)", [(qid, t["topic"], t["role"]) for t in q["topics"]])
+    full = rec.model_dump(exclude_none=True)
     for url, ev, state, page in checked:
-        sid = add_source(con, url, uni_id)
+        sid = add_source(con, url, uid)
         for f in ev.fields:
-            val = str(dumps(getattr(rec, f)))
-            con.execute("DELETE FROM evidence WHERE entity_type=? AND entity_id=? AND field=? AND source_id=? "
-                        "AND version=? AND value<>?", (rec.type, eid, f, sid, version, val))
-            con.execute(
-                "INSERT INTO evidence(entity_type,entity_id,field,value,source_id,page,quote,version,quote_check,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET quote_check=excluded.quote_check,page=excluded.page",
-                (rec.type, eid, f, val, sid, page, ev.quote, version, state, now()))
-    return {"type": rec.type, "id": eid, "action": action}
+            val = str(dumps(full[f]))
+            con.execute("DELETE FROM evidence WHERE entity_type=? AND entity_id=? AND field=? AND source_id=? AND value<>? AND review<>'rejected'",
+                        (typ, eid, f, sid, val))
+            con.execute("INSERT INTO evidence(entity_type,entity_id,field,value,source_id,page,quote,quote_check,created_at) VALUES(?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT DO UPDATE SET quote_check=excluded.quote_check,page=excluded.page,"
+                        "review=CASE WHEN value=excluded.value THEN review ELSE 'open' END,value=excluded.value",
+                        (typ, eid, f, val, sid, page, ev.quote, state, now()))
+    return {"type": typ, "id": eid, "label": label, "action": action}
+
+
+def _store_topics(con, uid, rec, checked) -> dict:
+    module = find_module(con, uid, rec.module)
+    person = find_lecturer(con, uid, rec.lecturer) if rec.lecturer else None
+    if rec.lecturer and not person:
+        raise UserError(f"Lehrperson '{rec.lecturer}' nicht angelegt. Zuerst als lecturer speichern.")
+    for url, it, state, page in checked:
+        sid = add_source(con, url, uid)
+        con.execute(
+            "INSERT INTO topic_evidence(module_id,lecturer_id,topic_id,kind,semester,emphasis,occurrences,source_id,page,quote,quote_check,note,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(module_id,topic_id,kind,source_id) DO UPDATE SET "
+            "review=CASE WHEN quote=excluded.quote AND lecturer_id IS excluded.lecturer_id AND emphasis IS excluded.emphasis THEN review ELSE 'open' END,"
+            "lecturer_id=excluded.lecturer_id,semester=excluded.semester,emphasis=excluded.emphasis,occurrences=excluded.occurrences,"
+            "page=excluded.page,quote=excluded.quote,quote_check=excluded.quote_check,note=excluded.note",
+            (module["id"], person["id"] if person else None, it.topic, rec.kind, rec.semester or "", it.emphasis, it.occurrences, sid, page, it.quote, state, it.note, now()))
+    return {"type": "topics", "label": f"{module['name']}: {len(checked)} Themen ({rec.kind})", "action": "gespeichert"}
 
 
 # --- Prüfung durch den quality-reviewer -------------------------------------
 
-def review(con, ids: list[int], verdict: str, note: str | None) -> dict:
+def review(con, ids: list[str], verdict: str, note: str | None) -> dict:
+    """IDs mit Präfix t (t12) sind Themennachweise, sonst Feldbelege."""
     cleared = []
     with tx(con):
         for i in ids:
-            ev = con.execute("SELECT * FROM evidence WHERE id=?", (i,)).fetchone()
+            table = "topic_evidence" if i.startswith("t") else "evidence"
+            ev = con.execute(f"SELECT * FROM {table} WHERE id=?", (int(i.lstrip("t")),)).fetchone()
             if ev is None:
                 raise UserError(f"Beleg {i} existiert nicht")
             if verdict == "verified" and ev["quote_check"] == "failed":
                 raise UserError(f"Beleg {i}: Zitat steht nicht im Dokument, kann nicht bestätigt werden")
-            con.execute("UPDATE evidence SET review=?,review_note=? WHERE id=?", (verdict, note, i))
-            if verdict == "rejected":
+            con.execute(f"UPDATE {table} SET review=?,review_note=? WHERE id=?", (verdict, note, ev["id"]))
+            if verdict == "rejected" and table == "evidence":
                 cleared += _recompute(con, ev)
+        log(con, f"{len(ids)} Belege {'bestätigt' if verdict == 'verified' else 'verworfen'}")
     return {"reviewed": len(ids), "verdict": verdict, "changed_fields": cleared}
 
 
 def _recompute(con, ev) -> list[str]:
-    """Nach Ablehnung zählt der neueste verbleibende Beleg, sonst wird das Feld geleert."""
-    table, f = TABLES[ev["entity_type"]], ev["field"]
-    if f in REQUIRED[table] or f == "version":
+    """Nach Ablehnung zählt ein verbleibender Beleg, sonst wird das Feld geleert."""
+    typ, f, table = ev["entity_type"], ev["field"], TABLES[ev["entity_type"]]
+    cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+    if f in REQUIRED[typ] or f not in cols:
         return []
-    rest = con.execute("SELECT value,version FROM evidence WHERE entity_type=? AND entity_id=? AND field=? "
-                       "AND review<>'rejected' ORDER BY review='verified' DESC, id DESC",
-                       (ev["entity_type"], ev["entity_id"], f)).fetchall()
-    best = max(rest, key=lambda r: semester_key(r["version"]), default=None)
-    con.execute(f"UPDATE {table} SET {f}=?,updated_at=? WHERE id=?", (best["value"] if best else None, now(), ev["entity_id"]))
-    return [f"{ev['entity_type']}#{ev['entity_id']}.{f}"]
+    row = dict(con.execute(f"SELECT * FROM {table} WHERE id=?", (ev["entity_id"],)).fetchone())
+    if f in _overridden(con, typ, entity_key(typ, row)):
+        return []
+    rest = con.execute("SELECT value FROM evidence WHERE entity_type=? AND entity_id=? AND field=? AND review<>'rejected' "
+                       "ORDER BY review='verified' DESC, id DESC LIMIT 1", (typ, ev["entity_id"], f)).fetchone()
+    con.execute(f"UPDATE {table} SET {f}=?,updated_at=? WHERE id=?", (rest["value"] if rest else None, now(), ev["entity_id"]))
+    return [f"{typ}#{ev['entity_id']}.{f}"]
+
+
+def override(con, typ: str, eid: int, field: str, value, reason: str) -> None:
+    """Manuelle Korrektur. Bleibt bei späteren automatischen Läufen bestehen."""
+    if typ not in TABLES or not reason.strip():
+        raise UserError("Unbekannter Typ oder Begründung fehlt")
+    table = TABLES[typ]
+    cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")} - {"id", "key", "slug", "university_id", "module_id", "updated_at", "created_at"}
+    row = con.execute(f"SELECT * FROM {table} WHERE id=?", (eid,)).fetchone()
+    if row is None or field not in cols:
+        raise UserError(f"{typ} {eid} oder Feld '{field}' existiert nicht")
+    if value in (None, "") and field in REQUIRED[typ]:
+        raise UserError(f"'{field}' darf nicht leer sein")
+    with tx(con):
+        con.execute(f"UPDATE {table} SET {field}=?,updated_at=? WHERE id=?", (dumps(value), now(), eid))
+        _save_override(con, typ, entity_key(typ, dict(row)), field, dumps(value), reason)
+
+
+def _save_override(con, typ, key, field, value, reason):
+    con.execute("INSERT INTO overrides(entity_type,entity_key,field,value,reason,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET "
+                "value=excluded.value,reason=excluded.reason,created_at=excluded.created_at", (typ, key, field, value, reason, now()))
+    log(con, f"Manuelle Korrektur: {typ} {key} {field} = {value} ({reason})")
+
+
+def override_intensity(con, module_id: int, lecturer_id: int | None, topic: str, value: int | None, reason: str) -> None:
+    if topic not in topic_ids() or value not in (None, 0, 1, 2, 3) or not reason.strip():
+        raise UserError("Thema, Wert (0-3 oder leer) oder Begründung ungültig")
+    with tx(con):
+        _save_override(con, "profile_topic", f"{module_id}|{lecturer_id or ''}|{topic}", "intensity", value, reason)
 
 
 # --- Aufgaben --------------------------------------------------------------
@@ -256,9 +439,8 @@ def plan(con, uni_ids: list[int]) -> None:
 def tasks(con, uni_ids: list[int]) -> list[dict]:
     if not uni_ids:
         return []
-    q = ",".join("?" * len(uni_ids))
     return [dict(r) for r in con.execute(
-        f"SELECT u.slug,t.* FROM tasks t JOIN universities u ON u.id=t.university_id WHERE t.university_id IN ({q}) ORDER BY t.id", uni_ids)]
+        f"SELECT u.slug,t.* FROM tasks t JOIN universities u ON u.id=t.university_id WHERE t.university_id IN ({','.join('?' * len(uni_ids))}) ORDER BY t.university_id,t.id", uni_ids)]
 
 
 def ready(con, uni_ids: list[int]) -> list[dict]:
@@ -267,7 +449,7 @@ def ready(con, uni_ids: list[int]) -> list[dict]:
         blockers = [x for x in ts if x["university_id"] == t["university_id"]
                     and PHASES[x["phase"]] < PHASES[t["phase"]] and x["status"] not in ("done", "failed")]
         if t["status"] == "pending" and not blockers:
-            out.append({"university": t["slug"], "phase": t["phase"], "agent": PHASE_AGENT[t["phase"]],
+            out.append({"university": t["slug"], "phase": t["phase"], "agent": PHASE_AGENT[t["phase"]], "scope": t["scope"],
                         "attempts": t["attempts"], "last_note": t["note"]})
     return sorted(out, key=lambda t: (-PHASES[t["phase"]], t["university"]))  # Begonnenes zuerst abschließen
 
@@ -286,7 +468,8 @@ def claim(con, uni_id: int, phase: str, by: str) -> dict:
         until = (datetime.now(timezone.utc) + timedelta(minutes=LEASE_MIN)).isoformat(timespec="seconds")
         con.execute("UPDATE tasks SET status='running',attempts=attempts+1,claimed_by=?,lease_until=?,updated_at=? WHERE id=?",
                     (by, until, now(), t["id"]))
-    return {"phase": phase, "lease_until": until, "attempt": t["attempts"] + 1, "previous_note": t["note"]}
+        log(con, f"Phase {phase} begonnen ({by})", uni_id)
+    return {"phase": phase, "scope": t["scope"], "lease_until": until, "attempt": t["attempts"] + 1, "previous_note": t["note"]}
 
 
 def finish(con, uni_id: int, phase: str, status: str, note: str) -> dict:
@@ -300,8 +483,8 @@ def finish(con, uni_id: int, phase: str, status: str, note: str) -> dict:
                 raise UserError("Noch offen:\n- " + "\n- ".join(open_))
         elif t["attempts"] < MAX_ATTEMPTS:
             status = "pending"  # erneuter Versuch, Notiz bleibt erhalten
-        con.execute("UPDATE tasks SET status=?,note=?,claimed_by=NULL,lease_until=NULL,updated_at=? WHERE id=?",
-                    (status, note, now(), t["id"]))
+        con.execute("UPDATE tasks SET status=?,note=?,claimed_by=NULL,lease_until=NULL,updated_at=? WHERE id=?", (status, note, now(), t["id"]))
+        log(con, f"Phase {phase}: {status}. {note}"[:400], uni_id)
     return {"phase": phase, "status": status}
 
 
@@ -315,6 +498,14 @@ def _open_work(con, uni_id, phase) -> list[str]:
     return [f"[{r['status']}] {r['url']}" for r in con.execute(
         f"SELECT url,status FROM sources WHERE university_id=? AND status IN ('queued','fetched') AND type IN ({','.join('?' * len(types))})",
         (uni_id, *types))]
+
+
+def reopen(con, uni_id: int, phase: str, scope: str | None) -> None:
+    with tx(con):
+        n = con.execute("UPDATE tasks SET status='pending',attempts=0,claimed_by=NULL,lease_until=NULL,scope=?,updated_at=? "
+                        "WHERE university_id=? AND phase=?", (scope, now(), uni_id, phase)).rowcount
+        if not n:
+            raise UserError("Aufgabe nicht geplant")
 
 
 def resume(con, uni_ids: list[int], force: bool, phase: str | None = None) -> dict:
@@ -333,19 +524,23 @@ def resume(con, uni_ids: list[int], force: bool, phase: str | None = None) -> di
 
 # --- Abfragen --------------------------------------------------------------
 
-def entity_filter(uni_id: int) -> tuple[str, list]:
-    parts, args = ["(e.entity_type='university' AND e.entity_id=?)"], [uni_id]
-    for typ in ("professor", "module", "exam"):
-        parts.append(f"(e.entity_type='{typ}' AND e.entity_id IN (SELECT id FROM {TABLES[typ]} WHERE university_id=?))")
-        args.append(uni_id)
-    return "(" + " OR ".join(parts) + ")", args
-
-
 def evidence(con, uni_id: int) -> list[dict]:
-    w, a = entity_filter(uni_id)
+    where = " OR ".join(f"(e.entity_type='{t}' AND e.entity_id IN ({q}))" for t, q in SCOPE.items())
     return [dict(r) for r in con.execute(
-        f"SELECT e.*,s.url,s.title AS source_title,s.text_path FROM evidence e JOIN sources s ON s.id=e.source_id WHERE {w} ORDER BY e.entity_type,e.entity_id,e.field", a)]
+        f"SELECT e.*,s.url,s.title AS source_title,d.text_path FROM evidence e JOIN sources s ON s.id=e.source_id "
+        f"LEFT JOIN documents d ON d.id=s.document_id WHERE {where} ORDER BY e.entity_type,e.entity_id,e.field", [uni_id] * len(SCOPE))]
+
+
+def topic_evidence(con, uni_id: int) -> list[dict]:
+    return [dict(r) for r in con.execute(
+        "SELECT t.*,m.name AS module,m.code,l.name AS lecturer,s.url,s.type AS source_type,s.title AS source_title,d.text_path,d.quality FROM topic_evidence t "
+        "JOIN modules m ON m.id=t.module_id JOIN sources s ON s.id=t.source_id LEFT JOIN documents d ON d.id=s.document_id "
+        "LEFT JOIN lecturers l ON l.id=t.lecturer_id WHERE m.university_id=? ORDER BY m.id,t.kind,t.source_id,t.page", (uni_id,))]
 
 
 def open_evidence(con, uni_id: int) -> list[dict]:
-    return [e for e in evidence(con, uni_id) if e["review"] == "open"]
+    a = [{**e, "ref": str(e["id"]), "label": f"{e['entity_type']}#{e['entity_id']}.{e['field']} = {e['value']}"} for e in evidence(con, uni_id) if e["review"] == "open"]
+    b = [{**t, "ref": f"t{t['id']}", "label": f"THEMA {t['topic_id']} | {t['module']} | {t['kind']}"
+          + (f" | {t['lecturer']}" if t["lecturer"] else "") + (f" | Umfang {t['emphasis']}" if t["emphasis"] else "")}
+         for t in topic_evidence(con, uni_id) if t["review"] == "open"]
+    return a + b
