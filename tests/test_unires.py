@@ -549,6 +549,13 @@ class HarvestTests(unittest.TestCase):
         self.assertLessEqual({"eigenvalues", "eigenvectors"}, found)
         self.assertFalse(found & {"limits_functions", "kernel_image", "trees", "determinant_properties"})  # feste Wendungen und Literatur zählen nicht
 
+    def test_ligatures_and_ode_systems(self):
+        """Passau setzt „ff“ und „fi“ als ein Zeichen, und ein Differentialgleichungssystem ist kein lineares Gleichungssystem."""
+        pages = extract.load_text(self.text("Gewöhnliche Di\ufb00erentialgleichungen und Di\ufb00erentialgleichungssysteme"))
+        found = {t["topic"] for t in harvest.topics_in([(1, pages[0]["text"])])}
+        self.assertLessEqual({"ode_basics", "ode_systems"}, found)
+        self.assertNotIn("linear_system_solvability", found)
+
     def test_handbook_with_surnames_only(self):
         """LMU: „Prof. Dr. Hainzl“, Passau: „Kaiser, Müller-Gronbach“. Auch wenn die Angabe weit unten im Modul steht."""
         seg = lambda *ls: [(1, x) for x in ("Inhalt",) * 90 + ls]

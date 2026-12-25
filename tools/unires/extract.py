@@ -104,8 +104,12 @@ def save_text(sha: str, pages: list[dict]) -> str:
     return p.name
 
 
+# Manche PDFs setzen „ff“, „fi“ als ein Zeichen: „Diﬀerentialgleichung“ fände sonst niemand.
+LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"})
+
+
 def load_text(name: str) -> list[dict]:
     pages = json.loads((config.TEXTS / name).read_text(encoding="utf-8"))
     for p in pages:
-        p["text"] = fix_umlauts(p["text"])
+        p["text"] = fix_umlauts(p["text"]).translate(LIGATURES)
     return pages
