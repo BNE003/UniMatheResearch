@@ -25,7 +25,10 @@ for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         print("nicht geladen:", url)
         continue
     src, toc = src[0], []
-    for p in load_text(src["text_path"])[:14]:
+    pages = load_text(src["text_path"])
+    if len(pages) <= 2:  # Gliederung der Vorlesung auf einem Blatt: alles zählt
+        toc = [(p["page"], x) for p in pages for x in p["text"].splitlines() if x.strip()]
+    for p in pages[:14]:
         got = [ln for ln in p["text"].splitlines() if re.match(r"\s*(\d+|[A-Z]|[IVX]+)?(\.\d+)*\.?\s+\S", ln) and re.search(r"(\. ?\.|\s{3,})\s*\d+\s*$", ln)]
         if len(got) >= 6:
             toc += [(p["page"], re.sub(r"[ .]{3,}\d*\s*$", "", x)) for x in got]

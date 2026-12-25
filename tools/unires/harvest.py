@@ -59,6 +59,8 @@ def _title(line: str) -> str | None:
     if len(line) - len(line.lstrip()) > 14:
         return None  # rechte Spalte oder Fließtext
     line = re.sub(r"^\s*\d+(\.\d+)*\.?\s+", "", line)
+    line = re.sub(r"^\s*(modulname\s{2,}|modul:\s+)(?=[A-ZÄÖÜ])|(\s*\([a-z]+[A-Z]{2,}\d+-\w+\))?\s*\[[MT]-[A-Z]+-\d+\].*$", "", line, flags=re.I if line.lstrip().startswith("Modulname") else 0) if "[" in line or LABELED.match(line) else line
+    line = re.sub(r"^\s*Modul:\s+", "", line)
     s = re.sub(r"\s*\(\d[^)]*(SWS|ECTS|CP|LP)[^)]*\)", "", re.split(r"\s{3,}|\s+/\s+", line.strip())[0])
     s = unicodedata.normalize("NFKC", NUMBERING.sub("", s, count=1)).strip(" :*")
     if s.count("(") > s.count(")"):
@@ -101,15 +103,17 @@ def _content(seg):
 
 def _ects(seg):
     for i, (page, ln) in enumerate(seg[:60]):
+        if m := re.search(r"SWS\s*/\s*ECTS\s+\d*\s*/\s*(\d{1,2}(?:[.,]5)?)", ln):  # „SWS / ECTS   3 / 5,0“
+            return float(m[1].replace(",", ".")), page, _squash(ln)[:200]
         for rx in (r"(?:ects|leistungspunkte|credits?|\bcps?)\S*\s*:?\s*(\d{1,2}(?:[.,]5)?)(?![\d.]|\s*SWS)", r"(\d{1,2}(?:[.,]5)?)\s*(?:ects|leistungspunkte|cp\b|lp\b)"):
-            if (m := re.search(rx, ln, re.I)) and 2 <= float(m[1].replace(",", ".")) <= 20:
+            if (m := re.search(rx, ln, re.I)) and 2 <= float(m[1].replace(",", ".")) <= 24:
                 return float(m[1].replace(",", ".")), page, _squash(ln)[:200]
         if m := re.search(r"\bects|leistungspunkte", ln, re.I):  # Tabellenkopf: Zahl in derselben Spalte darunter
             for pg, below in seg[i + 1:i + 4]:
                 near = [(abs(x.start() - m.start()), x) for x in re.finditer(r"(?<![\w.+(-])\d{1,2}(?:,5)?(?![\w.+)-])(?!\s*SWS)", below)]
                 if near and min(near, key=lambda z: z[0])[0] <= 14:
                     x = min(near, key=lambda z: z[0])[1]
-                    if 2 <= float(x[0].replace(",", ".")) <= 20:
+                    if 2 <= float(x[0].replace(",", ".")) <= 24:
                         return float(x[0].replace(",", ".")), pg, _squash(below)[:200]
     return None
 
@@ -119,7 +123,10 @@ def _people(seg, label):
     for i, (page, ln) in enumerate(seg):
         if not (m := re.search(label, ln, re.I)):
             continue
-        found, tail = [], [ln[m.end():]] + [t for _, t in seg[i + 1:i + 12]]
+        rest = re.sub(r"^\s+Person\b", "", ln[m.end():])
+        found, tail = [], [rest] + [t for _, t in seg[i + 1:i + 12]]
+        if m.start() > 40 and not rest.strip() and len(tail) > 1 and (c := re.split(r"\s{3,}", tail[1].strip()))[1:]:
+            tail = [c[-1]]  # Beschriftung in der rechten Spalte: nur der Eintrag direkt darunter
         if i and re.match(r"\s*(modul-?|modulverant-?|verant-?)\s{2,}", seg[i - 1][1], re.I):  # Beschriftung umbrochen, der Name steht in der Zeile darüber
             tail = [re.sub(r"^\s*\S+", "", seg[i - 1][1])] + tail
         for k, t in enumerate(tail):
@@ -134,7 +141,7 @@ def _people(seg, label):
             if not hits and (k > 1 or (k == 1 and found)):
                 break
             found += hits
-        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen)\b", x[1])]
+        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen)\b", x[1])]
         if not found and i:  # mittig gesetzte Beschriftung: Name in der Zeile darüber
             found = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(seg[i - 1][1])]
         if found:
@@ -174,6 +181,9 @@ def _full_names(con, uni_id: int, people):
     page, ps = people
     if len(ps) == 2 and " " not in ps[0][1] + ps[1][1] and ps[1][1] in FIRST_NAMES and not find_lecturer(con, uni_id, ps[1][1]):
         return page, [(ps[0][0], f"{ps[1][1]} {ps[0][1]}", f"{ps[0][2]}, {ps[1][2]}")]
+    fold = lambda s: re.sub(r"f+", "f", s)  # „Stefen“ statt „Steffen“: beim Auslesen der PDF verlorene Ligatur
+    known = {fold(r[0]): r[0] for r in con.execute("SELECT name FROM lecturers WHERE university_id=? AND name LIKE '%ff%'", (uni_id,))}
+    ps = [(p[0], known.get(fold(p[1]), p[1]), p[2]) for p in ps]
     return page, [(p[0], (find_lecturer(con, uni_id, p[1]) or {"name": p[1]})["name"] if " " not in p[1] or re.match(r"[A-Z]\. ", p[1]) else p[1], p[2]) for p in ps]
 
 
@@ -214,13 +224,21 @@ def topics_in(content, name="") -> list[dict]:
 LOOSE_TITLE = re.compile(r"((höhere|technische|angewandte|ingenieur|wirtschafts|computer|diskrete|numerische|grundlagen der|mathematische|einführung in die|elementare)[ -]?)*(ingenieur|wirtschafts|bio|finanz)?"
                          r"(mathemati(k|cs)|mathematische grundlagen|analysis|algebra|stochasti(k|cs)|statisti(k|cs)|numeri(k|cs)|numerische (methoden|verfahren)|optimierung|differential(rechnung|gleichungen)|wahrscheinlichkeitsrechnung|calculus|linear algebra|discrete mathematics|diskrete strukturen)\b", re.I)
 INHALT = re.compile(r"(?:^|(?<=\s{3}))(?:\d{1,2}\.?\s+)?((?:(?:lehr|modul|lern|studien|fach)?inhalte?(?: des (?:moduls|kurses))?|(?:module |course )?contents?|themen(?:gebiete)?)(?: \([^)]*\))?(?: ?/ ?\w+)?\s*:?)(?=$|\s)", re.I)
+LABELED = re.compile(r"\s*(?:\d[\d.]*\s+)?(?:modulname\s{2,}\S|modul:\s+\S.*\[[A-Z]+-)", re.I)
+
+
+def _labeled(lines) -> set[int]:
+    """Zeilen mit beschriftetem Modultitel, wenn das Handbuch ihn durchgängig so setzt. Dann ist nichts anderes ein Titel."""
+    hit = {i for i, (_, ln) in enumerate(lines[:-1]) if LABELED.match(ln) and (re.search(r"\[[A-Z]+-", ln) or re.match(r"\s*(nummer|.{0,40}$)", lines[i + 1][1], re.I) and any(re.match(r"\s*nummer\s", x, re.I) for _, x in lines[i + 1:i + 3]))}
+    return hit if len(hit) >= 5 else set()
+
 AWAY = re.compile(r"voraussetz|vorkenntn|literatur|prerequisite|knowledge|verwend", re.I)
 
 
 def _loose_title(ln: str) -> str | None:
     """Mathetitel in irgendeiner Spalte: „1  M1 - Ingenieurmathematik 1“, „Modul: MT_01, Mathematik 1“, „Modulbezeichnung  Mathematik für EEI 1“."""
     for cell in re.split(r"\s{3,}|\t", ln.strip())[:4]:
-        s = unicodedata.normalize("NFKC", cell).strip()
+        s = re.sub(r"^\d[\d.]*\s+(?=Modul:)|\s*\[[MT]-[A-Z]+-\d+\]?.*$", "", unicodedata.normalize("NFKC", cell).strip())
         s = re.sub(r"^(modul(e|bezeichnung|name|titel)?( \((de|deutsch)\))?|bezeichnung|titel|name|nr\.?)\s*:?\s+", "", s, flags=re.I)
         s = re.sub(r"^(?=[^ ]*\d)[\w.-]{1,14}\s*[,:–-]?\s+(?:[-–]\s+)?", "", s)
         s = re.sub(r"^(?=[^ ]*\d)[\w.-]{1,14}\s*[,:–-]?\s+(?:[-–]\s+)?", "", s)
@@ -290,10 +308,11 @@ def _plausible(name, topics) -> bool:
 def _loose(lines, have, inside) -> list[dict]:
     """Zweiter Leseweg für unbekannte Layouts. Das Modul endet, wo sich seine erste Beschriftung wiederholt."""
     found, free = {}, 0
+    only = _labeled(lines)
     for i, (page, ln) in enumerate(lines):
         if i < free or (page, ln.strip()) in inside:
             continue  # Zwischenüberschrift im Inhalt eines anderen Moduls
-        name = None if _required(lines, i) else _loose_title(ln) if not re.search(r"(\. ?){4}|\s{3,}\d{1,3}$", ln) or re.search(r"modul", ln, re.I) else None
+        name = None if only and i not in only or _required(lines, i) else _loose_title(ln) if not re.search(r"(\. ?){4}|\s{3,}\d{1,3}$", ln) or re.search(r"modul", ln, re.I) else None
         if not name or re.search(r" (an|der|des|zu)$", name) or title_key(name) in have or title_key(name) in found:
             continue
         seg = lines[i:i + 150]
@@ -339,7 +358,8 @@ def _read(text_path: str) -> list[dict]:
             lines[i] = (page, f"{ln} {nxt.strip()}")
         elif re.match(r"\s*W?P ?\d+ \S", ln) and re.match(r"\s*[a-zäöü]", nxt) and len(nxt.strip()) < 60:
             lines[i] = (page, f"{ln} {nxt.strip()}")
-    starts = [i for i, (_, ln) in enumerate(lines) if _title(ln) and not _required(lines, i)]
+    only = _labeled(lines)
+    starts = [i for i, (_, ln) in enumerate(lines) if (not only or i in only) and _title(ln) and not _required(lines, i)]
     for i in starts:
         name = _title(lines[i][1])
         seg = lines[i:i + 130]

@@ -9,7 +9,7 @@ from . import config
 from .db import tx
 
 MONTHS = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
-TASK = re.compile(r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b(?![ \t]+\d{1,2}[ \t]+\d)[ \t:.]*(?:\(?[ \t]*(?:ca\. ?)?(\d{1,3})(?:[.,]\d)?[ \t]*(?:Punkte?|P\b|Pkt)|[^\n]{0,70}?\(?\b(\d{1,3})[ \t]*(?:Punkte?|Pkt)\b)")
+TASK = re.compile(r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b(?![ \t]+\d{1,2}[ \t]+\d)[ \t:.]*(?:\(?[ \t]*(?:ca\. ?)?(\d{1,3}(?:[ \t]*\+[ \t]*\d{1,2})*)(?:[.,]\d)?[ \t]*(?:Punkte?|P\b|Pkt)|[^\n]{0,70}?\(?\b(\d{1,3})[ \t]*(?:Punkte?|Pkt)\b)")
 
 
 @lru_cache(maxsize=1)
@@ -39,7 +39,7 @@ def tasks(pages: list[dict]) -> list[dict]:
         a = pos[page] + m.end()
         b = pos[marks[i + 1][0]] + marks[i + 1][2].start() if i + 1 < len(marks) else len(whole)
         text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"-\n\s*(?=[a-zäöü])", "", whole[a:b])))
-        ask = re.split(r"\b(?:Muster)?[Ll]ösung(?:svorschlag)?\s?:", text)[0]  # bei Musterlösungen zählt die Aufgabe, nicht der Rechenweg
+        ask = re.split(r"\b(?:Muster)?[Ll]ösung(?:svorschlag|shinweise?)?\s?:", text)[0]  # bei Musterlösungen zählt die Aufgabe, nicht der Rechenweg
         text = ask if len(ask) > 60 else text
         hits = {}
         for rx, topic, label in vocab:
@@ -53,8 +53,11 @@ def tasks(pages: list[dict]) -> list[dict]:
         # Werkzeug und Rechengrundlage sind Nebenthemen, wenn die Aufgabe etwas Spezielleres prüft.
         side = {"math_software", "function_properties", "matrix_operations"}
         order = sorted(hits, key=lambda t: (t in side and len(hits) > 1, -hits[t][0]))
+        if "least_squares" in hits:  # „Fehlerquadrate … minimal“ ist keine Extremwertaufgabe
+            hits.pop("optimization_1d", None)
+            order = [k for k in order if k != "optimization_1d"]
         words = {t: h[2] for t, h in hits.items()}
-        out[n] = {"words": words, "number": n, "points": float(m[2] or m[3]), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
+        out[n] = {"words": words, "number": n, "points": float(sum(int(x) for x in (m[2] or m[3]).split("+"))), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
                   "description": "; ".join(dict.fromkeys(lb for t in order[:6] for lb in hits[t][1]))[:290],
                   "task_types": [k for k, on in (("calculation", True), ("proof", bool(proof.search(text))), ("multiple_choice", bool(choice.search(text)))) if on]}
     return list(out.values())
@@ -66,7 +69,10 @@ def read(text_path: str) -> dict:
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
-    return {"semester": _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else None, "date": d and d[0],
+    n = None if d else re.search(r"(?m)(?:^|\s)(\d{1,2})\.\s?(\d{1,2})\.\s?(20\d\d)[ \t]*(?::.*)?$", head)  # „30.08.2019“
+    term = _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else _semester(*map(int, n.groups())) if n and int(n[2]) <= 12 else None
+    d = d or (n and [n[0].strip()])
+    return {"semester": term, "date": d and d[0],
             "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
             "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal)\s+(\d{2,3})\s+Punkte"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
