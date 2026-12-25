@@ -53,6 +53,21 @@ def _points_below(pages: list[dict]) -> list[dict]:
     return [p | {"text": x} for p, x in zip(pages, whole.split("\f"))]
 
 
+def _points_from_cover(pages: list[dict]) -> list[dict]:
+    """Stehen die Punkte nur in der Tabelle auf dem Deckblatt („1   Grenzwerte   12“), kommen sie in die Überschriften der Aufgaben."""
+    if any(TASK.search(p["text"]) for p in pages):
+        return pages
+    cover = {}
+    for p in pages:
+        if t := re.search(r"(?s)max\. Punktzahl[^\n]*\n(.*?)Punktzahl Gesamt", p["text"]):
+            cover |= {m[1]: m[2] for m in re.finditer(r"(?m)^[ \t]*(\d{1,2})[ \t]{2,}\S.*?[ \t]{2,}(\d{1,2})[ \t]*$", t[1])}
+    head = r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b[ \t]*(?!\(Forts)([^\n]{0,70})$"
+    found = {m[1] for p in pages for m in re.finditer(head, p["text"])}
+    if not cover or set(cover) != found:
+        return pages  # Tabelle und Aufgaben müssen genau zusammenpassen
+    return [p | {"text": re.sub(head, lambda m: f"Aufgabe {m[1]} ({cover[m[1]]} Punkte) {m[2]}", p["text"])} for p in pages]
+
+
 def tasks(pages: list[dict]) -> list[dict]:
     """Aufgaben mit Punkten und Themen. Themen sind nach Zahl der Treffer geordnet, das erste ist das Hauptthema."""
     vocab, proof, choice = terms()
@@ -70,17 +85,19 @@ def tasks(pages: list[dict]) -> list[dict]:
         text = ask if len(ask) > 60 else text
         # Aussagen zum Ankreuzen streifen viele Themen: Sie zählen, bestimmen aber nicht das Hauptthema.
         core = re.sub(r"Bei dieser Ankreuzaufgabe.*?(?=\s[a-h]\)\s|$)", " ", text)
+        title = unicodedata.normalize("NFKC", whole[a:].split("\n", 1)[0])  # die Überschrift nennt das Thema, wenn es eine gibt
         hits, special = {}, set()
         for rx, topic, label in vocab:
             if n := sum(1 for _ in rx.finditer(text)):
                 if core != text and (c := sum(1 for _ in rx.finditer(core))):
                     n += 3 * c
+                n += 2 * bool(rx.search(title))
                 if topic in SPECIAL and rx.search(core):
                     special.add(topic)
                 h = hits.setdefault(topic, [0, [], rx.search(text)[0].strip()])
                 h[0] += n
                 h[1].append(label)
-        if re.search(r"\bR ?[23n] ?→|∈ ?R ?2\b", text):  # Funktionen mehrerer Veränderlicher
+        if re.search(r"\bR ?[23n] ?→|∈ ?R ?2\b|\b[fgWz] ?\([a-zA-Z] ?, ?[a-zA-Z](?: ?, ?[a-z])?\)", text):  # Funktionen mehrerer Veränderlicher
             for one, several in SEVERAL.items():
                 if one in hits:
                     h = hits.pop(one)
@@ -104,7 +121,7 @@ def tasks(pages: list[dict]) -> list[dict]:
 
 def read(text_path: str) -> dict:
     from .extract import load_text
-    pages = _points_below([p | {"text": _heading(p["text"])} for p in load_text(text_path)])
+    pages = _points_from_cover(_points_below([p | {"text": _heading(p["text"])} for p in load_text(text_path)]))
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
@@ -114,15 +131,21 @@ def read(text_path: str) -> dict:
     if not term and (s := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", head)) and (s[1] == "Sommer" or s[3]):
         term = f"WiSe {s[2]}/{s[3]}" if s[1] == "Winter" else f"SoSe {s[2]}"
     return {"semester": term, "date": d and d[0],
-            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
-            "points": line(r"Gesamtpunktzahl:[ \t]+(\d+)") or line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
+            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"Klausurdauer:[ \t]+(?:2 x )?(\d+) min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
+            "points": line(r"(?:Gesamtpunktzahl|Punktzahl Gesamt):[ \t]+(\d+)") or line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
-def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False) -> str:
+def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False, only: str | None = None) -> str:
     """Eine Klausur auswerten und speichern. Verworfen wird, was sich nicht selbst bestätigt (Punktsumme, Themen)."""
     from .extract import load_text
     from .store import check_quote, save
     e = read(src["text_path"])
+    if only:  # eine Datei enthält die Klausuren zweier Module, z. B. Aufgaben 1-4 und 5-8
+        whole, lo, hi = sum(t["points"] for t in e["tasks"]), *map(int, only.split("-"))
+        e["tasks"] = [t for t in e["tasks"] if lo <= int(t["number"]) <= hi]
+        part = sum(t["points"] for t in e["tasks"])
+        if e["points"] and float(e["points"][0]) in (whole, part, whole - part):
+            e["points"] = (f"{part:g}", e["points"][1])
     total, pts = sum(t["points"] for t in e["tasks"]), e["points"] and float(e["points"][0])
     qs = [t for t in e["tasks"] if t["topics"]]
     lost = [t["number"] for t in e["tasks"] if not t["topics"]]
@@ -150,7 +173,7 @@ def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None =
     kind = "past_exam" if exam_type == "past_exam" else "practice_exam"
     recs = [rec] + ([{"type": "topics", "module": module, "source": src["url"], "kind": kind, "items": list(seen.values()), **({"lecturer": lecturer} if lecturer else {}), **({"semester": e["semester"]} if e["semester"] else {})}] if seen else [])
     with tx(con):
-        con.execute("DELETE FROM topic_evidence WHERE source_id=? AND review_note LIKE 'automatisch:%'", (src["id"],))
+        con.execute("DELETE FROM topic_evidence WHERE source_id=? AND review_note LIKE 'automatisch:%' AND module_id=(SELECT id FROM modules WHERE university_id=? AND (name=? OR code=?))", (src["id"], uni["id"], module, module))
     save(con, json.dumps({"university": uni["slug"], "records": recs}, ensure_ascii=False))
     with tx(con):
         con.execute("UPDATE evidence SET review='verified',review_note='automatisch: Wert steht im Zitat aus dem Deckblatt' WHERE id>? AND source_id=? AND quote_check='passed'", (last, src["id"]))

@@ -518,6 +518,7 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
             semester = f"WiSe 20{m[2]}/{m[3]}" if m[1][0] == "W" and m[3] else f"SoSe 20{m[2]}" if m[1][0] == "S" else None
         own = con.execute("SELECT d.program FROM documents d JOIN sources s ON s.document_id=d.id WHERE s.id=?", (s["id"],)).fetchone()
         for r in plan["listings"]:
+            r["title"] = re.sub(r"^(?:Mon|Diens|Donners|Frei|Sams)tag\s+|^Mittwoch\s+", "", r["title"])  # Wochentag aus der Nachbarspalte
             if m := re.search(r"\s+(\d{5,6})$", r["title"]):  # Veranstaltungsnummer hinter dem Titel
                 r["title"], r["code"] = r["title"][:m.start()], r["code"] or m[1]
             r["examiners"] = [x.strip() for e in r["examiners"] for x in re.split(r"(?<=\w)\s+(?=(?:Prof|Dr|PD)\b\.?)(?<!Prof\.\s)", e) if x.strip()] if any(e.count("Prof.") > 1 for e in r["examiners"]) else r["examiners"]

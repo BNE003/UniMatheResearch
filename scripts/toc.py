@@ -29,16 +29,16 @@ for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
     if len(pages) <= 2:  # Gliederung der Vorlesung auf einem Blatt: alles zählt
         toc = [(p["page"], x) for p in pages for x in p["text"].splitlines() if x.strip()]
     for p in pages[:14]:
-        got = [ln for ln in p["text"].splitlines() if re.match(r"\s*(\d+|[A-Z]|[IVX]+)?(\.\d+)*\.?\s+\S", ln) and re.search(r"(\. ?\.|\s{3,})\s*\d+\s*$", ln)]
+        got = [ln for ln in p["text"].splitlines() if re.match(r"\s*(\d+|[A-Z]|[IVX]+)?(\.\d+)*\.?\s+\S", ln) and re.search(r"(\. ?\.|\s{3,})\s*\d+\s*$", ln) and re.search(r"[a-zäöü]{4}", ln)]
         if len(got) >= 6:
             toc += [(p["page"], re.sub(r"[ .]{3,}\d*\s*$", "", x)) for x in got]
     if not toc:  # Skript ohne Verzeichnis: die Kapitelüberschriften im Text, ohne Kopfzeilen
         seen = {}
         for p in pages:
             for x in p["text"].splitlines():
-                if re.match(r"\s*\d{1,2}\.\d{1,2}\s{2,}[A-ZÄÖÜ][^.=]{3,70}$", x):
+                if re.match(r"\s*\d{1,2}(\.\d{1,2}(\.\d{1,2})?\.?|\.?)\s{2,}[A-ZÄÖÜ][^.=]{3,70}$", x):
                     seen.setdefault(re.sub(r"\s+", " ", x).strip(), (p["page"], x))
-        toc = list(seen.values()) if len(seen) >= 8 else []
+        toc = list(seen.values()) if sum(bool(re.match(r"\d+\.\d", k)) for k in seen) >= 3 else []
     items = [{"topic": x["topic"], "page": x["page"], "quote": x["word"].strip()} for x in topics_in(toc) if x["kind"] == "module_handbook" and x["topic"] not in drop]
     items = [i for i in items if len(i["quote"]) >= 4 and check_quote(src["text_path"], i["page"], i["quote"])[0] == "passed"]
     print(f"{module} | {who} | {sem} | {len(toc)} Kapitel, {len(items)} Themen:", " ".join(i["topic"] for i in items))

@@ -640,6 +640,21 @@ class FormatTests(unittest.TestCase):
         self.assertIn("Aufgabe 2 (12 Punkte)", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n (12 Punkte)\n"))[0]["text"])
         self.assertNotIn("Aufgabe 1 (8", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n"))[0]["text"])
 
+    def test_points_from_cover_table(self):
+        from unires.papers import _points_from_cover, tasks
+        text = "Aufgaben      max. Punktzahl     erreichte Punktzahl\n   1     Grenzwerte     12\n   2     Extremwerte     13\n   3\nPunktzahl Gesamt:     25\n" \
+               "   Aufgabe 1     Grenzwerte\nBerechnen Sie den Grenzwert.\n   Aufgabe 2     Extremwerte\nBestimmen Sie das Maximum von W(d,t).\n   Aufgabe 2     (Forts.)\nWann wird der Wert maximal?\n"
+        got = tasks(_points_from_cover([{"page": 1, "text": text}]))
+        self.assertEqual([(t["number"], t["points"]) for t in got], [("1", 12.0), ("2", 13.0)])
+        self.assertEqual(got[1]["topics"][0]["topic"], "multivariable_extrema")
+        short = text.replace("   2     Extremwerte     13\n", "")
+        self.assertEqual(_points_from_cover([{"page": 1, "text": short}])[0]["text"], short)  # Tabelle und Aufgaben passen nicht zusammen
+
+    def test_names_with_initials(self):
+        from unires.harvest import _people
+        got = _people([(1, "Modulverantwortliche(r)"), (1, "C. Bach, A. Jahn"), (1, "Weitere Lehrende")], r"(modul)?verantwort(ung|liche?\S*)")
+        self.assertEqual([x[1] for x in got[1]], ["C. Bach", "A. Jahn"])
+
 
 if __name__ == "__main__":
     unittest.main()
