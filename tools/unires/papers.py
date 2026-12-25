@@ -26,6 +26,11 @@ def _semester(day: int, month: int, year: int) -> str:
     return f"WiSe {year}/{(year + 1) % 100:02d}" if month >= 10 else f"SoSe {year}"
 
 
+def _heading(text: str) -> str:
+    """„1. Aufgabe (Komplexe Zahlen)      (3 Punkte)“ in die Form „Aufgabe 1 (Komplexe Zahlen) (3 Punkte)“ bringen."""
+    return re.sub(r"(?m)^[ \t]*(\d{1,2}) ?\.[ \t]*Aufgabe\b[ \t:]*([^\n]*)", lambda m: f"Aufgabe {m[1]} " + re.sub(r"[ \t]{2,}", " ", m[2]), text)
+
+
 def tasks(pages: list[dict]) -> list[dict]:
     """Aufgaben mit Punkten und Themen. Themen sind nach Zahl der Treffer geordnet, das erste ist das Hauptthema."""
     vocab, proof, choice = terms()
@@ -36,7 +41,7 @@ def tasks(pages: list[dict]) -> list[dict]:
         whole += p["text"] + "\n"
     out = {}
     for i, (page, _, m) in enumerate(marks):
-        a = pos[page] + m.end()
+        a = pos[page] + m.start()  # die Überschrift nennt oft schon das Thema
         b = pos[marks[i + 1][0]] + marks[i + 1][2].start() if i + 1 < len(marks) else len(whole)
         text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"-\n\s*(?=[a-zäöü])", "", whole[a:b])))
         ask = re.split(r"\b(?:Muster)?[Ll]ösung(?:svorschlag|shinweise?)?\s?:", text)[0]  # bei Musterlösungen zählt die Aufgabe, nicht der Rechenweg
@@ -65,20 +70,23 @@ def tasks(pages: list[dict]) -> list[dict]:
 
 def read(text_path: str) -> dict:
     from .extract import load_text
-    pages = load_text(text_path)
+    pages = [p | {"text": _heading(p["text"])} for p in load_text(text_path)]
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
     n = None if d else re.search(r"(?m)(?:^|\s)(\d{1,2})\.\s?(\d{1,2})\.\s?(20\d\d)[ \t]*(?::.*)?$", head)  # „30.08.2019“
     term = _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else _semester(*map(int, n.groups())) if n and int(n[2]) <= 12 else None
     d = d or (n and [n[0].strip()])
+    if not term and (s := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", head)) and (s[1] == "Sommer" or s[3]):
+        term = f"WiSe {s[2]}/{s[3]}" if s[1] == "Winter" else f"SoSe {s[2]}"
     return {"semester": term, "date": d and d[0],
             "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
-            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal)\s+(\d{2,3})\s+Punkte"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
+            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
 def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False) -> str:
     """Eine Klausur auswerten und speichern. Verworfen wird, was sich nicht selbst bestätigt (Punktsumme, Themen)."""
+    from .extract import load_text
     from .store import check_quote, save
     e = read(src["text_path"])
     total, pts = sum(t["points"] for t in e["tasks"]), e["points"] and float(e["points"][0])
@@ -94,6 +102,8 @@ def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None =
     name = title or f"Klausur {module}" + (f", {e['date']}" if e["date"] else "")
     ok = lambda q: q and check_quote(src["text_path"], 1, q)[0] == "passed"
     ev = [{"fields": [f], "source": src["url"], "page": 1, "quote": q} for f, q in (("semester", e["date"]), ("duration_min", e["duration"] and e["duration"][1]), ("points", e["points"] and e["points"][1]), ("aids", e["aids"] and e["aids"][1][:290]), ("lecturer", e["examiners"] and e["examiners"][1] if lecturer else None)) if ok(q)]
+    if not ev and (h := re.search(r"Aufgabe\s+\d{1,2}[^\n]{0,40}?\d+\s*Punkte?\)?", "\n".join(p["text"] for p in load_text(src["text_path"])))):  # kein Deckblatt
+        ev = [{"fields": ["title"], "source": src["url"], "page": qs[0]["page"], "quote": re.sub(r"\s+", " ", h[0])}]
     seen = {}  # Themenbeleg: nur der Fachbegriff als Zitat, nie der Aufgabentext
     for t in qs:
         words = t.pop("words")

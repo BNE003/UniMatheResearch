@@ -24,7 +24,7 @@ CORE = ("date", "start_time", "duration_min", "aids", "room")  # Änderungen dar
 # Nur mathematische Prüfungen speichern, der Rest des Plans wird nicht gebraucht.
 MATH = re.compile(r"(?<!studierende der )(?<!stud. der )mathe|statisti|stochasti|numeri|algebra|(?<!textual )analysis\b(?!.*(business|daten|system|\bin fi))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra", re.I)
 _HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$"),
-         ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
+         ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn|^start$"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
          ("title", r"fach|modul|prüfung|veranstaltung|bezeichnung")]
 
 
@@ -91,7 +91,7 @@ def parse_row(cols: dict[int, str], row: list) -> dict | None:
     wd = re.search(r"\b(Mo|Di|Mi|Do|Fr|Sa|So)\b", when)
     people = lambda s: [p.strip() for p in re.split(r"[/;,]| und ", s) if re.fullmatch(r"[A-ZÄÖÜ][\w.\- ]+", p.strip())]
     kind = re.sub(r"\d{2,3}\s*min\.?.*$", "", form).strip() or None
-    return {"date": d, "start_time": parse_time(when), "title": title, "code": ", ".join(get("code").split()) or None, "duration_min": parse_minutes(form) or parse_minutes(get("duration")),
+    return {"date": d, "start_time": parse_time(when), "title": title, "code": ", ".join(get("code").split()) or None, "duration_min": parse_minutes(form) or parse_minutes(get("duration")) or (int(get("duration")) if re.fullmatch(r"\d{2,3}", get("duration").strip()) and 30 <= int(get("duration")) <= 300 else None),
             "exam_form": "mündlich" if re.search(r"\bm(ü|u)?e?ndl", form, re.I) or form.startswith("mdl") else kind, "room": get("room") or None, "aids": get("aids") or None,
             "examiners": people(get("examiner")), "second_examiners": people(get("second")), "weekday": wd[1] if wd else None,
             "programs": [x.split(":", 1)[1] for i, x in cols.items() if x.startswith("program:") and i < len(row) and _clean(row[i])]}
@@ -178,6 +178,10 @@ def read_plan(src: dict) -> dict:
             if r["aids"] and not r["aids"].strip("* "):
                 r["aids"] = None
             r["quote"], r["agrees"] = _source_line(pages, page, r)
+            if not r["quote"]:  # Webtabelle: jede Zelle steht im Text in einer eigenen Zeile
+                y, mo, d = r["date"].split("-")
+                hit = re.search(rf"{d}\.{mo}\.(?:{y}|{y[2:]}).{{0,40}}?{re.escape(_clean(r['title']))}", re.sub(r"\s+", " ", " ".join(p["text"] for p in pages)))
+                r["quote"] = hit[0][:300] if hit else ""
             if r["weekday"] and r["weekday"] != weekday(r["date"]):
                 r["agrees"], r["problem"] = False, f"Wochentag {r['weekday']} passt nicht zum Datum {r['date']}"
             out.append(r)
@@ -502,11 +506,15 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
         uni = by[s["university_id"]]
         plan = read_plan(s)
         semester = s["semester"]
-        if not semester and (m := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", "\n".join(p["text"] for p in load_text(s["text_path"])[:2]), re.I)):
+        if not semester and (m := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?[/–-]\s?(?:20)?(\d\d))?", "\n".join(p["text"] for p in load_text(s["text_path"])[:2]), re.I)):
             semester = f"WiSe {m[2]}/{m[3]}" if m[1].lower() == "winter" and m[3] else f"SoSe {m[2]}" if m[1].lower() == "sommer" else None
         if not semester and (m := re.search(r"\b(WiSe|WS|SoSe|SS)\s*(?:20)?(\d\d)(?:\s?/\s?(?:20)?(\d\d))?\b", "\n".join(p["text"] for p in load_text(s["text_path"])[:1])[:1500])):
             semester = f"WiSe 20{m[2]}/{m[3]}" if m[1][0] == "W" and m[3] else f"SoSe 20{m[2]}" if m[1][0] == "S" else None
         own = con.execute("SELECT d.program FROM documents d JOIN sources s ON s.document_id=d.id WHERE s.id=?", (s["id"],)).fetchone()
+        for r in plan["listings"]:
+            if m := re.search(r"\s+(\d{5,6})$", r["title"]):  # Veranstaltungsnummer hinter dem Titel
+                r["title"], r["code"] = r["title"][:m.start()], r["code"] or m[1]
+            r["examiners"] = [x.strip() for e in r["examiners"] for x in re.split(r"(?<=\w)\s+(?=(?:Prof|Dr|PD)\b\.?)(?<!Prof\.\s)", e) if x.strip()] if any(e.count("Prof.") > 1 for e in r["examiners"]) else r["examiners"]
         for r in plan["listings"]:  # Plan eines einzelnen Studiengangs: gilt für jede Zeile, Spaltenkürzel sind keine Studiengänge
             r["programs"] = [own[0]] if own and own[0] else [x for x in r["programs"] if not re.fullmatch(r"ancode|lps|st?po|mp|po", x, re.I)]
         names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}

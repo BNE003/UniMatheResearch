@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -63,7 +64,7 @@ def validate(con, uni: dict) -> dict:
                     # Inhalte sind über Themenbelege abgesichert, Punktsummen über die Aufgaben, Ort und Land über die Anlage der Hochschule.
                     soft = (typ == "module_version" and f == "contents" and any(t["module_id"] == r["module_id"] and t["review"] == "verified" for t in tevs)
                             or typ == "exam" and f == "points" and con.execute("SELECT SUM(points) FROM exam_questions WHERE exam_id=?", (r["id"],)).fetchone()[0] == r["points"]
-                            or typ == "university" and (f in ("state", "city") or f == "kind" and "hochschule" in r["name"].lower() or f == "kind" and "universität" in r["name"].lower()))  # die Art steckt im Namen
+                            or typ == "university" and (f in ("state", "city") or f == "kind" and "hochschule" in r["name"].lower() or f == "kind" and re.search("universität|institut für technologie", r["name"], re.I)))  # die Art steckt im Namen
                     if soft:
                         continue
                     errors.append(f"{typ}#{r['id']} {r.get('name') or r.get('title') or r.get('version') or r.get('semester')}: '{f}' ohne Beleg")
@@ -93,7 +94,8 @@ def validate(con, uni: dict) -> dict:
     for x in ent["exam"]:
         qs = rows(con, "SELECT * FROM exam_questions WHERE exam_id=?", (x["id"],))
         total = sum(q["points"] or 0 for q in qs)
-        if x["points"] and qs and all(q["points"] is not None for q in qs) and abs(total - x["points"]) > max(.5, .04 * x["points"]):  # Deckblätter weichen selbst manchmal um 1 bis 2 Punkte ab
+        partial = re.search(r"ohne erkanntes Thema: \d", x["notes"] or "")  # Punktsumme hat papers schon mit allen Aufgaben geprüft
+        if x["points"] and qs and not partial and all(q["points"] is not None for q in qs) and abs(total - x["points"]) > max(.5, .04 * x["points"]):  # Deckblätter weichen selbst manchmal um 1 bis 2 Punkte ab
             errors.append(f"Klausur {x['title']}: Aufgabenpunkte {total:g} statt {x['points']:g}")
         if not qs and x["access"] == "public":
             warnings.append(f"Klausur {x['title']}: Aufgaben nicht erfasst")
