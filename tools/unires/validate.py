@@ -60,6 +60,12 @@ def validate(con, uni: dict) -> dict:
             for f in MUST[typ]:
                 locked = con.execute("SELECT 1 FROM overrides WHERE entity_type=? AND field=? LIMIT 1", (typ, f)).fetchone()
                 if r.get(f) not in (None, "", []) and not by.get((typ, r["id"], f)) and not locked:
+                    # Inhalte sind über Themenbelege abgesichert, Punktsummen über die Aufgaben, Ort und Land über die Anlage der Hochschule.
+                    soft = (typ == "module_version" and f == "contents" and any(t["module_id"] == r["module_id"] and t["review"] == "verified" for t in tevs)
+                            or typ == "exam" and f == "points" and con.execute("SELECT SUM(points) FROM exam_questions WHERE exam_id=?", (r["id"],)).fetchone()[0] == r["points"]
+                            or typ == "university" and f in ("state", "city"))
+                    if soft:
+                        continue
                     errors.append(f"{typ}#{r['id']} {r.get('name') or r.get('title') or r.get('version') or r.get('semester')}: '{f}' ohne Beleg")
     mods = {m["id"]: m for m in ent["module"]}
     versions = defaultdict(list)

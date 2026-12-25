@@ -97,6 +97,9 @@ def find_lecturer(con, uni_id: int, name: str) -> dict | None:
     k = person_key(name)
     ls = rows(con, "SELECT * FROM lecturers WHERE university_id=?", (uni_id,))
     hits = [x for x in ls if x["key"] == k] or ([x for x in ls if x["key"].split("-")[-1] == k] if k and "-" not in k else [])
+    if not hits and "-" in k:  # "B. Vexler" und "Boris Vexler", sofern eindeutig
+        first, last = k.split("-")[0], k.split("-")[-1]
+        hits = [x for x in ls if x["key"].split("-")[-1] == last and 1 in (len(first), len(x["key"].split("-")[0])) and x["key"][0] == first[0]]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -275,7 +278,10 @@ def _store(con, uni: dict, rec, checked, warnings) -> dict:
     elif typ == "regulation":
         label, unique = rec.title, {"university_id": uid, "key": f"{title_key(rec.title)}|{title_key(rec.program)}"}
     elif typ == "lecturer":
-        label, unique = rec.name, {"university_id": uid, "key": person_key(rec.name)}
+        same = find_lecturer(con, uid, d["name"])
+        if same and len(same["name"]) > len(d["name"]):
+            d["name"] = same["name"]
+        label, unique = d["name"], {"university_id": uid, "key": person_key(d["name"])}
     elif typ == "module":
         label = f"{rec.code or ''} {rec.name}".strip()
         try:

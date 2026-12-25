@@ -69,3 +69,19 @@ def file(con, uni: dict, ref: str, **m) -> dict:
             (config.DOCUMENTS / rel).rename(old)
         raise
     return {"id": doc["id"], "path": rel, "at": now()}
+
+
+def autofile(con, uni: dict) -> int:
+    """Sortiert abgerufene PDFs anhand der Angaben an der Quelle ein, ohne KI."""
+    from .hunt import EXAMS, MATERIAL, _hosts
+    done = 0
+    for s in con.execute("SELECT s.*,d.title AS doc_title FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.university_id=? AND s.excluded IS NULL AND d.quality IS NULL "
+                         "AND d.path LIKE '_cache/%.pdf' AND s.type NOT IN ('sonstige','website') GROUP BY d.id", (uni["id"],)).fetchall():
+        own = _hosts(s["url"]) == _hosts(uni["website"])
+        teach = s["type"] in EXAMS or s["type"] in MATERIAL
+        person = find_lecturer(con, uni["id"], s["lecturer"]) if s["lecturer"] else None
+        code = con.execute("SELECT code,name FROM modules WHERE id=?", (s["module_id"],)).fetchone() if s["module_id"] else None
+        file(con, uni, str(s["id"]), type=s["type"], semester=s["semester"], title=s["title"] or s["doc_title"], module=code and (code["code"] or code["name"]), lecturer=person and person["name"],
+             quality=("official_lecturer" if teach else "official_university") if own else "third_party", rights="public_official" if own and not teach else "public_unlicensed")
+        done += 1
+    return done

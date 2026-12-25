@@ -398,8 +398,10 @@ def cmd_module(con, a):
 
 
 def cmd_profiles(con, a):
+    from .archive import autofile
     from .profiles import build
     for u in scope(con, a):
+        autofile(con, u)
         out({"university": u["slug"], "profiles": build(con, u["id"])})
     from .gaps import refresh
     from .hunt import write_sources

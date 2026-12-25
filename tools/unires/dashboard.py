@@ -12,7 +12,7 @@ from .profiles import build, learning_plan
 from .quality import READY, TRUST, module_quality
 from .textutil import semester_key
 
-PAGE = Path(__file__).with_name("dashboard.html")
+PAGE = Path(__file__).with_name("dashboard.html").read_bytes()  # beim Start gelesen, damit Seite und Programm zusammenpassen
 TOKEN = secrets.token_urlsafe(24)  # verhindert Änderungen durch fremde Webseiten
 MAX_BODY = 20_000
 
@@ -29,8 +29,9 @@ def overview(con) -> dict:
         m["lecturers"] = sorted({*m["lecturers"], *(latest.get("responsible") or []), *(latest.get("lecturers") or [])})
         m["topics"] = n(f"SELECT COUNT(DISTINCT topic_id) FROM topic_evidence WHERE module_id={int(m['id'])} AND review='verified' AND kind<>'other_institution'")
         m["profiles"] = n(f"SELECT COUNT(*) FROM profiles WHERE module_id={int(m['id'])}")
+    st = hunt.stats(con)
     k = {"Hochschulen": n("SELECT COUNT(DISTINCT university_id) FROM modules"), "Studiengänge": n("SELECT COUNT(*) FROM programs"), "Module": len(mods),
-         "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Fundstellen Klausuren": sum(x["examFinds"] for x in (st := hunt.stats(con))), "Übungsblätter und Skripte": sum(x["sheets"] + x["scripts"] for x in st),
+         "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Fundstellen Klausuren": sum(x["examFinds"] for x in st), "Übungsblätter und Skripte": sum(x["sheets"] + x["scripts"] for x in st),
          "Tatsächliche Klausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type='past_exam' AND duplicate_of IS NULL"),
          "Übungsklausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type IN ('official_practice_exam','exercise_exam') AND duplicate_of IS NULL"),
          "Offene Belege": n("SELECT (SELECT COUNT(*) FROM evidence WHERE review='open')+(SELECT COUNT(*) FROM topic_evidence WHERE review='open')")}
@@ -71,10 +72,10 @@ def module(con, mid: int) -> dict:
         p["topics"] = [{**t, "title": cat[t["topic_id"]]["title"]["de"], "area": cat[t["topic_id"]]["areaId"], "app": cat[t["topic_id"]]["unimathe"]} for t in ts]
     m["evidence"] = ev
     m["finds"] = [{**s, "accessLabel": hunt.ACCESS[s["access"]], "typeLabel": {**hunt.EXAMS, **hunt.MATERIAL}[s["type"]]} for s in hunt.finds(con, mid)]
-    m["searches"] = rows(con, "SELECT query,at,json_array_length(results) AS n FROM searches WHERE module_id=? ORDER BY at", (mid,))
+    m["searches"] = rows(con, "SELECT query,at,json_array_length(results) AS n FROM searches WHERE module_id=? OR (university_id=? AND module_id IS NULL) ORDER BY at", (mid, m["university_id"]))
     m["quality"] = module_quality(con, m)
     m["dates"] = [e for e in exam_dates.listing(con, "e.university_id=?", (m["university_id"],)) if any(x["ref_id"] == mid for x in e["modules"])]
-    m["exams"] = rows(con, "SELECT x.*,l.name AS lecturer,s.document_id,s.url FROM exams x LEFT JOIN lecturers l ON l.id=x.lecturer_id LEFT JOIN sources s ON s.id=x.source_id WHERE module_id=?", (mid,))
+    m["exams"] = rows(con, "SELECT x.*,l.name AS lecturer,s.document_id,s.url FROM exams x LEFT JOIN lecturers l ON l.id=x.lecturer_id LEFT JOIN sources s ON s.id=x.source_id WHERE x.module_id=?", (mid,))
     for x in m["exams"]:
         x["questions"] = rows(con, "SELECT * FROM exam_questions WHERE exam_id=? ORDER BY id", (x["id"],))
         for q in x["questions"]:
@@ -117,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def go(con):
             if u.path == "/":
-                self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8",
+                self._send(200, PAGE, "text/html; charset=utf-8",
                            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             elif u.path == "/api/overview":
                 self._json(overview(con))

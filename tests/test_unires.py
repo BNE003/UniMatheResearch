@@ -173,6 +173,10 @@ class StoreTests(Base):
             store.resolve(self.con, "Universität München")
 
 
+    def test_initial_and_full_name_are_one_person(self):
+        self.save(lecturer("Anna Muster"), lecturer("A. Muster"), lecturer("Bernd Muster"))
+        self.assertEqual([r[0] for r in self.con.execute("SELECT name FROM lecturers ORDER BY id")], ["Anna Muster", "Bernd Muster"])
+
     def test_foreign_series_is_blocked_before_download(self):
         from types import SimpleNamespace as NS
         from unires.cli import check_foreign
@@ -189,6 +193,16 @@ class StoreTests(Base):
 
 
 class HuntTests(Base):
+    def test_dashboard_views_load(self):
+        from unires import dashboard
+        self.save(module(), version(), topics("module_handbook"))
+        store.plan(self.con, [self.uni["id"]], "fast")
+        d = dashboard.overview(self.con)
+        self.assertEqual((d["stats"][0]["modules"], d["kpis"]["Module"]), (1, 1))
+        self.assertEqual(dashboard.module(self.con, d["modules"][0]["id"])["finds"], [])
+        self.assertIn("exams", dashboard.dates(self.con))
+        self.assertIn("gaps", dashboard.content(self.con))
+
     def test_filter_spares_exams(self):
         day = date(2026, 12, 1)
         skip = lambda u, t: hunt.skip_reason("https://x.de/" + u, None, t, day)
