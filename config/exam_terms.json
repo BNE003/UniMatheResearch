@@ -59,7 +59,7 @@
   ["wie groß ist die wahrscheinlichkeit|mit welcher wahrscheinlichkeit|wahrscheinlichkeit(en)?, dass|\\burne\\b|augensumme|gegenwahrscheinlichkeit|jeweils die wahrscheinlichkeiten|ereignisse? w(e|i)rd", "probability_basics", "Wahrscheinlichkeiten berechnen"],
   ["bedingte\\w* wahrscheinlichkeit|bayes|unter der bedingung|stochastisch unabhängig|vierfeldertafel", "conditional_probability", "Bedingte Wahrscheinlichkeit und Unabhängigkeit"],
   ["zufallsvariable|erwartungswert|dichtefunktion|verteilungsfunktion", "random_variables", "Zufallsvariable, Dichte und Verteilungsfunktion auswerten"],
-  ["binomial|poisson|normalverteil|gleichverteil|hypergeometr|exponentialverteil|standardnormal", "distributions", "Mit bekannten Verteilungen rechnen"],
+  ["binomial(?!koeff)|poisson|normalverteil|gleichverteil|hypergeometr|exponentialverteil|standardnormal", "distributions", "Mit bekannten Verteilungen rechnen"],
   ["grenzwertsatz", "limit_theorems", "Zentralen Grenzwertsatz anwenden"],
   ["kon(ﬁ|fi)denzintervall|schätzfunktion|erwartungstreu|punktschätz|maximum-likelihood", "estimation", "Schätzer und Konfidenzintervall bestimmen"],
   ["signi(ﬁ|fi)kanzniveau|nullhypothese|testfunktion|ablehnungsbereich|fehler (1|2|erster|zweiter)|hypothese|\\w*test (zum|auf|durch)", "hypothesis_tests", "Hypothesentest durchführen"],

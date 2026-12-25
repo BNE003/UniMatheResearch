@@ -798,6 +798,11 @@ class PackageNineTests(Base):
         self.assertEqual(ids("Volumen von Rotationskörpern") & {"integral_applications", "geometric_transformations"}, {"integral_applications"})
         self.assertEqual(ids("Gradient, Divergenz, Rotation") & {"surface_integrals", "geometric_transformations"}, {"surface_integrals"})
 
+    def test_true_false_has_no_main_topic(self):
+        one, two = papers.tasks([{"page": 1, "text": "Aufgabe 1 (10 Punkte) Wahr oder Falsch?\nEin lineares Gleichungssystem ist immer lösbar.\nAufgabe 2 (5 Punkte) Lineare Gleichungssysteme\nLösen Sie das lineare Gleichungssystem.\n"}])
+        self.assertEqual(({x["role"] for x in one["topics"]}, "multiple_choice" in one["task_types"]), ({"secondary"}, True))
+        self.assertIn("main", {x["role"] for x in two["topics"]})
+
     def test_cover_table_with_extra_points(self):
         cover = "Aufgabe   1   2   3   Σ\nErreichte Punkte\nMögliche Punkte   10   8   4   18+4\n"
         pages = papers._points_from_cover([{"page": 1, "text": cover}, {"page": 2, "text": "Aufgabe 1. Gegeben sei x\nAufgabe 2\nAufgabe 3\n"}])

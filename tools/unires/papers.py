@@ -121,9 +121,10 @@ def tasks(pages: list[dict]) -> list[dict]:
             hits.pop("optimization_1d", None)
             order = [k for k in order if k != "optimization_1d"]
         words = {t: h[2] for t, h in hits.items()}
-        out[n] = {"words": words, "number": n, "points": sum(float(x.replace(",", ".")) for x in (m[2] or m[3]).split("+")), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
+        mixed = re.search(r"wahr oder falsch", title, re.I)  # zehn Aussagen zu zehn Themen: keines ist das Hauptthema
+        out[n] = {"words": words, "number": n, "points": sum(float(x.replace(",", ".")) for x in (m[2] or m[3]).split("+")), "page": page, "topics": [{"topic": t, "role": "main" if not mixed and (k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5))) else "secondary"} for k, t in enumerate(order)][:6],
                   "description": "; ".join(dict.fromkeys(lb for t in order[:6] for lb in hits[t][1]))[:290],
-                  "task_types": [k for k, on in (("calculation", True), ("proof", bool(proof.search(text))), ("multiple_choice", bool(choice.search(text)))) if on]}
+                  "task_types": [k for k, on in (("calculation", True), ("proof", bool(proof.search(text))), ("multiple_choice", bool(mixed or choice.search(text)))) if on]}
     return list(out.values())
 
 
