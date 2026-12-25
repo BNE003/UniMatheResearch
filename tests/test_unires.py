@@ -809,5 +809,36 @@ class PackageNineTests(Base):
         self.assertIn("Aufgabe 2 (8 Punkte)", pages[1]["text"])
 
 
+class PackageTenTests(Base):
+    def test_column_rows_trier_and_kaiserslautern(self):
+        from unires.exam_dates import column_rows
+        trier = ["19520       523                  Lineare Algebra      Prof. Muster          1   WS+SS Mo. 01.02.2027          Aula    08:00     K (90)    21.12.2026     25.01.2027      28.01.2027",
+                 "15209     423                   Statistische Methoden          Prof. Muster                3     WS           NV                            SL"]
+        kl = ["Statistik      Ba       1456        2249         --       Do        25.02.2027        90 min  11:00    12:30  Muster      Beispiel     W",
+              "Mathematik 1     Ba     1810     --     --     Mo      22.02.2027    120 min  14:00    16:00  Muster / Kern / BeispielBeispiel / Kern / Muster11     1",
+              "Mathematik 2     Ba     1811     --     --     Mo      25.01.2027    90 min   14:00    15:30  Muster / Kern     Kern / Muster     2",
+              "Mathematik 3     Ba     1859     --     --     Mi      24.02.2027    90 min   8:00     9:30   Kern     Muster     3"]
+        got = column_rows([{"page": 1, "text": "\n".join(trier + kl)}], "confirmed", "https://example.org/Plan_B_WS26-27_ET_PZ1_V2.pdf")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"]) for r in got], [
+            ("Lineare Algebra", "2027-02-01", "08:00", 90), ("Statistik", "2027-02-25", "11:00", 90), ("Mathematik 1", "2027-02-22", "14:00", 120),
+            ("Mathematik 2", "2027-01-25", "14:00", 90), ("Mathematik 3", "2027-02-24", "08:00", 90)])  # Anmeldefristen sind keine Termine
+        self.assertEqual((got[0]["programs"], got[2]["examiners"], got[3]["second_examiners"]), (["Elektrotechnik"], ["Muster", "Kern", "Beispiel"], ["Kern", "Muster"]))
+
+    def test_people_mittweida_roles(self):
+        seg = [(1, "   Dozententeam (Rollen):       Dr. Anna Muster (Planer)"), (1, "        Prof. Dr. rer. nat. habil. Kim Beispiel (Dozent, Inhaltverantwortlicher,"), (1, "        Prüfer)"),
+               (1, "        M.Sc. David Kern (Dozent)"), (1, "   Lerneinheitsformen und     Modulstruktur")]
+        names = lambda label: [x[1] for x in harvest._people(seg, label)[1]]
+        self.assertEqual((names("(modul)?verantwort"), names(r"dozent\S*")), (["Kim Beispiel"], ["Kim Beispiel", "David Kern"]))
+
+    def test_ects_formats(self):
+        for text, want in (("Leistungspunkte          3", 3), ("6.00\xa0Credits", 6)):
+            self.assertEqual((harvest._ects([(1, text)]) or [None])[0], want, text)
+
+    def test_software_integration_is_no_calculus(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        self.assertNotIn("definite_integral", ids("Architecture, Python integration"))
+        self.assertIn("definite_integral", ids("Differentiation und Integration"))
+
+
 if __name__ == "__main__":
     unittest.main()

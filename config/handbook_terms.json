@@ -92,7 +92,7 @@
   ["hyperbelfunkt|hyperbolic", ["hyperbolic_functions"], []],
   ["dif+erential?.? ?(-|und|/|&).{0,12}integral|infinitesimalr|differential and integral calculus", ["derivative_rules", "antiderivatives"], ["derivative_definition", "definite_integral", "fundamental_theorem_calculus"]],
   ["dif+eren[tz]ialrechnung|differentialrechnung|dif+erentiation|differential calculus|\\bderivatives?\\b|ableitung(en|sregeln)?\\b|differenzierbar|dif+eren[tz]iation", ["derivative_rules"], ["derivative_definition"]],
-  ["integralrechnung|integration(srechnung|stechnik)?\\b(?! (von|in|der) (system|soft|anwend))|integral calculus|\\bintegrale?\\b", ["definite_integral"], ["antiderivatives", "fundamental_theorem_calculus"]],
+  ["integralrechnung|(?<!python )integration(srechnung|stechnik)?\\b(?! (von|in|der) (system|soft|anwend))|integral calculus|\\bintegrale?\\b", ["definite_integral"], ["antiderivatives", "fundamental_theorem_calculus"]],
   ["hauptsatz(?!\\s+der\\s+algebra)", ["fundamental_theorem_calculus"], []],
   ["partielle integration|integration by parts", ["partial_integration"], []],
   ["substitution", ["substitution"], []],

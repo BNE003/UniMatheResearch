@@ -297,8 +297,12 @@ _COLUMNS = (
     re.compile(rf"^\s*(?P<prog>{_C}){_W}\d\S*{_W}(?:\d{{5}} +)?(?P<code>{_C}){_W}(?P<title>{_C}){_W}(?P<who>{_C}){_W}(?P<days>\d\d\.\d\d\.20\d\d) (?P<a>\d\d:\d\d)-(?P<b>\d\d:\d\d)"),
     # Westfälische Hochschule: „SLA-2023   SLA   2023   6   2027-02-02 11:00   Klausur   60 Statistik und Lineare Algebra   Laura Anderle   Michael Schmeing“
     re.compile(rf"^(?P<code>\S+-20\d\d)\s+\S+\s+20\d\d\s+\d+\s+(?P<days>20\d\d-\d\d-\d\d) (?P<a>\d\d:\d\d)\s+(?P<form>{_C}){_W}(?P<min>\d{{2,3}}) (?P<title>{_C}){_W}(?P<who>{_C}){_W}(?P<second>{_C})(?:{_W}|$)"),
+    # Hochschule Trier: „19520   523   Lineare Algebra   Prof. Muster   1   WS+SS Mo. 01.02.2027   Aula   08:00   K (90)“, dahinter Anmeldefristen
+    re.compile(rf"^\s*(?:[\d+]+\s+)+(?P<title>{_C}){_W}(?P<who>(?:Prof|Hr|Fr)\. \S+)\s+\d\s+WS(?:\+SS)?\s+(?:Mo|Di|Mi|Do|Fr|Sa)\. (?P<days>\d\d\.\d\d\.20\d\d)\s+\S+\s+(?P<a>\d\d:\d\d)\s+(?P<form>K) \((?P<min>\d{{2,3}})\)"),
+    # Hochschule Kaiserslautern: „Statistik   Ba   1456   2249   --   Do   25.02.2027   90 min   11:00   12:30   Muster   Beispiel“
+    re.compile(rf"^\s*(?P<title>{_C}){_W}Ba{_W}(?P<code>\d{{4}})\s+\S+\s+\S+\s+(?:Mo|Di|Mi|Do|Fr|Sa)\s+(?P<days>\d\d\.\d\d\.20\d\d)\s+(?P<min>\d{{2,3}}) min\s+(?P<a>\d{{1,2}}:\d\d)\s+\d{{1,2}}:\d\d\s+(?P<who>{_C})(?:{_W}(?P<second>[^\W\d]{_C}))?"),
 )
-_PROGRAM_OF = ((r"/MB-Pruefungsplan", "Maschinenbau"), (r"/WIM-Pruefungsplan", "Wirtschaftsingenieurwesen Maschinenbau"), (r"/AInf-DTB-", "Angewandte Informatik/Digitale Technologien"))
+_PROGRAM_OF = ((r"_ET_PZ\d", "Elektrotechnik"), (r"_MB_PZ\d", "Maschinenbau"), (r"/MB-Pruefungsplan", "Maschinenbau"), (r"/WIM-Pruefungsplan", "Wirtschaftsingenieurwesen Maschinenbau"), (r"/AInf-DTB-", "Angewandte Informatik/Digitale Technologien"))
 
 
 def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
@@ -308,7 +312,7 @@ def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
     for p in pages:
         for ln in p["text"].splitlines():
             m = next((m for rx in _COLUMNS if (m := rx.match(ln))), None)
-            if not m or (m.groupdict().get("form") or "Klausur") not in ("Klausur", "KL") and "Klausur" not in m["form"]:
+            if not m or (m.groupdict().get("form") or "Klausur") not in ("Klausur", "KL", "K") and "Klausur" not in m["form"]:
                 continue
             g = m.groupdict()
             total += 1
@@ -325,8 +329,8 @@ def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
                     "attempt": None, "heading": None, "weekday": None, "notes": None, "agrees": True})
                 for key, who in (("examiners", g["who"]), ("second_examiners", g.get("second"))):
                     who = re.sub(r"^([A-ZÄÖÜ][\w-]+) ([A-Z])\.$", r"\2. \1", who or "")  # „Neumann C.“
-                    if who and who not in r[key]:
-                        r[key].append(who)
+                    who = re.split(r"(?<=[a-zß])(?=[A-ZÄÖÜ])", who)[0] if " / " in who else who  # „Muster / KernKern / Muster“: Spalten kleben zusammen
+                    r[key] += [w for w in who.split(" / ") if w and w not in r[key]]
                 if g.get("code") and g["code"] not in r["code"].split(", "):
                     r["code"] += f", {g['code']}"
                 if (prog := re.sub(r"^Bach(?:elor|\.)?[ -]", "", g.get("prog") or "")) and prog not in r["programs"]:
