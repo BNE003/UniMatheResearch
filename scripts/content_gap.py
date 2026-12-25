@@ -26,13 +26,14 @@ def analyse(con) -> dict:
             c = cat[t["topic_id"]]
             x = topics.setdefault(t["topic_id"], {"topicId": t["topic_id"], "title": c["title"]["de"], "coverage": c["unimathe"]["coverage"],
                                                   "appContentIds": [r["topicId"] + (f"#{r['chapter']}" if r["chapter"] else "") for r in c["unimathe"]["refs"]],
-                                                  "modules": [], "explicitIn": 0, "maxIntensity": 0})
+                                                  "modules": [], "explicitIn": 0, "maxIntensity": None})
             x["modules"].append({"module": label, "intensity": t["intensity"], "status": t["evidence_status"]})
             x["explicitIn"] += t["evidence_status"] in ("confirmed", "supported")
-            x["maxIntensity"] = max(x["maxIntensity"], t["intensity"] or 0)
+            if t["intensity"] is not None:
+                x["maxIntensity"] = max(x["maxIntensity"] or 0, t["intensity"])
     unis = len({m["uni"] for m in mods})
     out = {"generatedAt": now(), "sample": {"universities": unis, "modules": len(mods), "representative": unis >= 10}, "summary": defaultdict(int),
-           "topics": sorted(topics.values(), key=lambda t: (-len(t["modules"]), -t["maxIntensity"], t["topicId"]))}
+           "topics": sorted(topics.values(), key=lambda t: (-len(t["modules"]), -(t["maxIntensity"] or 0), t["topicId"]))}
     for t in topics.values():
         out["summary"][t["coverage"]] += 1
     out["summary"] = dict(out["summary"])
@@ -49,7 +50,7 @@ def markdown(d: dict) -> str:
         ts = [t for t in d["topics"] if t["coverage"] == k]
         lines += [f"## {head}", ""]
         lines += (["| Thema | Module | davon ausdrücklich belegt | höchste Intensität | App-Inhalt |", "|---|---|---|---|---|",
-                   *[f"| {t['title']} | {len(t['modules'])} ({'; '.join(m['module'] for m in t['modules'][:4])}) | {t['explicitIn']} | {t['maxIntensity']} | {', '.join(t['appContentIds']) or '–'} |" for t in ts], ""]
+                   *[f"| {t['title']} | {len(t['modules'])} ({'; '.join(m['module'] for m in t['modules'][:4])}) | {t['explicitIn']} | {'nicht belegt' if t['maxIntensity'] is None else t['maxIntensity']} | {', '.join(t['appContentIds']) or '–'} |" for t in ts], ""]
                   if ts else ["Keine.", ""])
     return "\n".join(lines)
 

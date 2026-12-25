@@ -250,6 +250,21 @@ class ProfileTests(Base):
         prof = json.loads(raw)["modules"][0]["profiles"][0]
         self.assertTrue(prof["appPlan"] and {t["topicId"] for t in prof["appPlan"]} <= app)
 
+    def test_export_lists_handbook_lecturers_with_own_role(self):
+        ev = [{"fields": ["exam_duration_min", "responsible", "lecturers"], "source": URL, "quote": "schriftliche Prüfung 90 Minuten"}]
+        self.save(topics("module_handbook"), lecturer(), version(v="SoSe 2026", responsible=["Anna Muster"], lecturers=["Anna Muster"], evidence=ev))
+        self.profile()
+        out = config.EXPORTS / "t2"
+        export.export(self.con, [self.uni], out)
+        d = json.loads((out / "universities" / "hochschule-test.json").read_text(encoding="utf-8"))
+        self.assertEqual(d["modules"][0]["lecturers"], [{"id": "anna-muster", "roles": [
+            {"role": "handbook_lecturer", "lastSemester": "SoSe 2026"}, {"role": "responsible", "lastSemester": "SoSe 2026"}]}])
+        self.assertEqual([l["name"] for l in d["lecturers"]], ["Anna Muster"])
+
+    def test_plan_skips_marginal_mentions(self):
+        plan = profiles.app_plan([{"topic_id": "recursion", "intensity": 2}])
+        self.assertEqual([p["topicId"] for p in plan], ["1.3"])
+
     def test_learning_order_respects_prerequisites(self):
         o = profiles.topic_order()
         for t in store.catalog().values():

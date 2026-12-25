@@ -61,3 +61,8 @@ Tatsächliche Klausuren und Übungsklausuren werden nie zusammengezählt. Jede A
 
 ## Reihenfolge und App-Inhalte
 Die Lernreihenfolge folgt den Voraussetzungen im Themenkatalog. Diese stammen aus der Fachlogik, nicht aus dem Modul, und gelten **nicht** als Nachweis für Lehrstoff (`prerequisiteTopicIds`). Die Zuordnung zu UniMathe-Inhalten geschieht erst nach der Recherche und beeinflusst sie nicht.
+
+App-Themen, die ein Unterthema nur in Übungen berühren, kommen höchstens einmal je Unterthema in den Lernplan, und nur, wenn es dafür kein eigenes Kapitel gibt.
+
+## Rollen im Export
+Jede Rolle trägt das letzte belegte Semester. `examiner`, `second_examiner`, `lecturer` und `tutor` (Praktikumsleitung) stammen aus Prüfungs- und Stundenplänen. `responsible` und `handbook_lecturer` stehen nur im Modulhandbuch: Wer dort als Dozent genannt ist, hat in diesem Semester nicht nachweislich gelesen.

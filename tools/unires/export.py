@@ -72,15 +72,25 @@ def export(con, unis: list[dict], out: Path) -> dict:
                 used |= s
             v = max(rows(con, "SELECT * FROM module_versions WHERE module_id=?", (m["id"],)), key=lambda v: semester_key(v["version"]), default={})
             teach = {}
+
+            def seen(key, role, semester, teach=teach):
+                r = teach.setdefault(key, {})
+                r[role] = max(r.get(role, semester), semester, key=semester_key)
+
             for r in con.execute("SELECT DISTINCT l.key,l.name,o.role,f.semester FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id "
                                  "JOIN lecturers l ON l.id=o.lecturer_id WHERE f.module_id=?", (m["id"],)):
-                t = teach.setdefault(r["key"], {"id": r["key"], "roles": set(), "lastSemester": ""})
-                t["roles"].add(r["role"])
-                t["lastSemester"] = max(t["lastSemester"], r["semester"], key=semester_key)
+                seen(r["key"], r["role"], r["semester"])
+            keys = {r["name"]: r["key"] for r in con.execute("SELECT name,key FROM lecturers WHERE university_id=?", (u["id"],))}
+            for mv in rows(con, "SELECT version,responsible,lecturers FROM module_versions WHERE module_id=?", (m["id"],)):
+                # Im Handbuch genannt heißt nicht, dass die Person in diesem Semester gelesen hat: eigene Rolle.
+                for role, names in (("responsible", mv["responsible"]), ("handbook_lecturer", mv["lecturers"])):
+                    for name in names or []:
+                        if name in keys:
+                            seen(keys[name], role, mv["version"])
             modules.append({"id": module_id(m), "code": m["code"], "name": m["name"], "aliases": m["aliases"] or [], "asOf": v.get("version"), "ects": v.get("ects"),
                             "programs": [{"id": slugify(f"{r['name']} {r['degree']}").replace("-", "_"), "semester": r["semester"]} for r in con.execute(
                                 "SELECT p.name,p.degree,x.semester FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=?", (m["id"],))],
-                            "lecturers": [{**t, "roles": sorted(t["roles"])} for t in teach.values()], "profiles": docs})
+                            "lecturers": [{"id": k, "roles": [{"role": r, "lastSemester": x} for r, x in sorted(t.items())]} for k, t in teach.items()], "profiles": docs})
         if not modules:
             skipped.append(u["slug"])
             continue

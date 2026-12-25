@@ -313,6 +313,12 @@ def cmd_profiles(con, a):
         out({"university": u["slug"], "profiles": build(con, u["id"])})
 
 
+def cmd_report(con, a):
+    from . import store
+    from .report import report
+    out(report(con, store.resolve(con, a.uni), a.modules, a.title or "Recherchebericht", config.BASE / "reports" / f"{a.name}.md"))
+
+
 def cmd_progress(con, a):
     from . import progress
     out(progress.write(con))
@@ -398,6 +404,7 @@ def main() -> None:
         o("--rights", choices=["free_license", "public_official", "public_unlicensed", "unclear", "restricted"]))
     add("module", cmd_module, o("ref"), o("status", choices=MODULE_STATUS))
     add("profiles", cmd_profiles)
+    add("report", cmd_report, o("name", help="Dateiname ohne .md"), o("modules", nargs="+", help="Modulcodes"), o("--title"))
     add("progress", cmd_progress, scoped=False)
     add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")))
     add("dashboard", cmd_dashboard, o("--port", type=int, default=8765), scoped=False)

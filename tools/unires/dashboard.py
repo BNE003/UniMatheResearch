@@ -22,9 +22,12 @@ def overview(con) -> dict:
     for m in mods:
         m["programs"] = [f"{r[0]} {r[1]}" for r in con.execute("SELECT p.name,p.degree FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=? ORDER BY p.name", (m["id"],))]
         m["lecturers"] = [r[0] for r in con.execute("SELECT DISTINCT o.name FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id WHERE f.module_id=? ORDER BY 1", (m["id"],))]
+        latest = max(rows(con, "SELECT version,responsible,lecturers FROM module_versions WHERE module_id=? AND (responsible IS NOT NULL OR lecturers IS NOT NULL)", (m["id"],)),
+                     key=lambda v: semester_key(v["version"]), default={})
+        m["lecturers"] = sorted({*m["lecturers"], *(latest.get("responsible") or []), *(latest.get("lecturers") or [])})
         m["topics"] = n(f"SELECT COUNT(DISTINCT topic_id) FROM topic_evidence WHERE module_id={int(m['id'])} AND review='verified' AND kind<>'other_institution'")
         m["profiles"] = n(f"SELECT COUNT(*) FROM profiles WHERE module_id={int(m['id'])}")
-    k = {"Hochschulen": n("SELECT COUNT(*) FROM universities"), "Studiengänge": n("SELECT COUNT(*) FROM programs"), "Module": len(mods),
+    k = {"Hochschulen": n("SELECT COUNT(DISTINCT university_id) FROM modules"), "Studiengänge": n("SELECT COUNT(*) FROM programs"), "Module": len(mods),
          "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Dokumente": n("SELECT COUNT(*) FROM documents"),
          "Tatsächliche Klausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type='past_exam' AND duplicate_of IS NULL"),
          "Übungsklausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type IN ('official_practice_exam','exercise_exam') AND duplicate_of IS NULL"),
@@ -60,8 +63,9 @@ def module(con, mid: int) -> dict:
         x["questions"] = rows(con, "SELECT * FROM exam_questions WHERE exam_id=? ORDER BY id", (x["id"],))
         for q in x["questions"]:
             q["topics"] = [cat[r[0]]["title"]["de"] for r in con.execute("SELECT topic_id FROM question_topics WHERE question_id=? AND role='main'", (q["id"],)) if r[0] in cat]
-    m["documents"] = rows(con, "SELECT d.id,d.title,d.type,d.semester,d.pages,d.quality,d.rights,d.path,l.name AS lecturer FROM documents d LEFT JOIN lecturers l ON l.id=d.lecturer_id "
-                               "WHERE d.module_id=? OR d.id IN (SELECT s.document_id FROM topic_evidence t JOIN sources s ON s.id=t.source_id WHERE t.module_id=?) ORDER BY d.semester DESC", (mid, mid))
+    m["documents"] = rows(con, "SELECT d.id,d.title,d.type,d.semester,d.pages,d.quality,d.rights,d.path,l.name AS lecturer,CASE WHEN d.university_id<>? THEN u.name END AS other_university "
+                               "FROM documents d LEFT JOIN lecturers l ON l.id=d.lecturer_id LEFT JOIN universities u ON u.id=d.university_id "
+                               "WHERE d.module_id=? OR d.id IN (SELECT s.document_id FROM topic_evidence t JOIN sources s ON s.id=t.source_id WHERE t.module_id=?) ORDER BY other_university IS NOT NULL,d.semester DESC", (m["university_id"], mid, mid))
     return m
 
 

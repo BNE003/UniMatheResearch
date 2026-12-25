@@ -210,7 +210,10 @@ def app_plan(topics: list[dict]) -> list[dict]:
     for t in topics:
         if not t["intensity"]:
             continue
-        for r in cat[t["topic_id"]]["unimathe"]["refs"]:
+        refs = cat[t["topic_id"]]["unimathe"]["refs"]
+        # Randberührungen (nur in Übungen) blähen den Plan auf: höchstens die erste, und nur ohne eigenes Kapitel.
+        refs = [r for r in refs if not r["partial"]] or refs[:1]
+        for r in refs:
             p = plan.setdefault(r["topicId"], {"topicId": r["topicId"], "intensity": 0, "chapters": {}, "order": 10 ** 6, "for": []})
             weight = 1 if r["partial"] else t["intensity"]
             p["intensity"] = max(p["intensity"], weight)

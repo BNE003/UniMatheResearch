@@ -32,6 +32,7 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `task plan/next/claim/done/fail/reopen/resume/status`, `module CODE STATUS` | Arbeitsstand |
 | `review list/verified/rejected`, `validate` | Qualität |
 | `profiles`, `export`, `progress`, `dashboard` | Auswertung und Ausgabe |
+| `report NAME CODE… --uni S` | Bericht `reports/NAME.md`, Bewertung aus `reports/notes/NAME.md` |
 
 ## Datenmodell in Kürze
 - `module` einmal je Hochschule, verknüpft mit allen Studiengängen, die es nutzen. `module_version` je Stand des Handbuchs, Stände nie vermischen.
