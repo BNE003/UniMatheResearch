@@ -54,6 +54,8 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `dates extract/refresh/list/set` | Klausurtermine: lokal auswerten, Pläne neu abrufen, anzeigen, korrigieren |
 | `gaps list/show/set/build` | Fehlende Lerninhalte in UniMathe, Status und Notizen |
 | `app sync` | App-Inhalte neu einlesen (nur lesend), Lücken neu berechnen |
+| `.venv/bin/python -I scripts/batch.py LISTE fetch\|dry\|save` | viele Handbücher auf einmal, Zeile: `slug\|Studiengang\|Abschluss\|Stand\|URL[\|Skip-Muster]` |
+| `scripts/plans.py`, `staff.py`, `toc.py` | ebenso Prüfungspläne, volle Namen der Lehrenden, Themen aus Skriptverzeichnissen. Listen in `progress/*.txt` |
 | `profiles`, `export [--only-dates]`, `progress`, `dashboard` | Auswertung und Ausgabe. `profiles` rechnet auch die Lücken neu |
 | `report NAME CODE… --uni S` | Bericht `reports/NAME.md`, Bewertung aus `reports/notes/NAME.md` |
 

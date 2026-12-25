@@ -39,6 +39,8 @@ def tasks(pages: list[dict]) -> list[dict]:
         a = pos[page] + m.end()
         b = pos[marks[i + 1][0]] + marks[i + 1][2].start() if i + 1 < len(marks) else len(whole)
         text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"-\n\s*(?=[a-zäöü])", "", whole[a:b])))
+        ask = re.split(r"\b(?:Muster)?[Ll]ösung(?:svorschlag)?\s?:", text)[0]  # bei Musterlösungen zählt die Aufgabe, nicht der Rechenweg
+        text = ask if len(ask) > 60 else text
         hits = {}
         for rx, topic, label in vocab:
             if n := sum(1 for _ in rx.finditer(text)):
@@ -65,8 +67,8 @@ def read(text_path: str) -> dict:
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
     return {"semester": _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else None, "date": d and d[0],
-            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min"),
-            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
+            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
+            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal)\s+(\d{2,3})\s+Punkte"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
 def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False) -> str:

@@ -63,7 +63,7 @@ def validate(con, uni: dict) -> dict:
                     # Inhalte sind über Themenbelege abgesichert, Punktsummen über die Aufgaben, Ort und Land über die Anlage der Hochschule.
                     soft = (typ == "module_version" and f == "contents" and any(t["module_id"] == r["module_id"] and t["review"] == "verified" for t in tevs)
                             or typ == "exam" and f == "points" and con.execute("SELECT SUM(points) FROM exam_questions WHERE exam_id=?", (r["id"],)).fetchone()[0] == r["points"]
-                            or typ == "university" and f in ("state", "city"))
+                            or typ == "university" and (f in ("state", "city") or f == "kind" and "hochschule" in r["name"].lower() or f == "kind" and "universität" in r["name"].lower()))  # die Art steckt im Namen
                     if soft:
                         continue
                     errors.append(f"{typ}#{r['id']} {r.get('name') or r.get('title') or r.get('version') or r.get('semester')}: '{f}' ohne Beleg")

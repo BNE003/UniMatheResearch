@@ -14,7 +14,7 @@
   ["induktion(?!smasch|sges|sspann)|\\binduction\\b", ["induction"], []],
   ["rekursion|rekursive (folg|def)|\\brecursion", ["recursion"], []],
   ["rekurrenz|differenzengleichung|recurrence", ["recurrence_solving"], []],
-  ["zahlensysteme|zahldarstellung|stellenwertsyst", ["positional_systems"], []],
+  ["zahlensysteme(?!\\W*(natürlich|ganze))|zahldarstellung|stellenwertsyst", ["positional_systems"], []],
   ["zahlbereich|zahlenbereich|(natürliche|ganze|rationale|reelle)n? (und \\w+ )?zahlen|number systems", ["number_systems"], []],
   ["körperaxiom", ["field_axioms"], []],
   ["ungleichung|inequalit", ["inequalities"], []],

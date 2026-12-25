@@ -188,7 +188,7 @@ def read_plan(src: dict) -> dict:
 
 
 _DATE = r"\d{1,2}\. ?(?:[A-Za-zä]+\.? ?|\d{1,2}\.)\d{2,4}"
-_ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
+_ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?:(?P<min>\d{{2,3}})(?: ?Min\w*\.?)?\s+)?(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
 _MONTHS = {m[:3].lower(): i for i, m in enumerate("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(), 1)}
 
 
@@ -216,7 +216,7 @@ def text_rows(pages: list[dict], status: str) -> list[dict]:
             legend = re.search(r"\bW ?= ?Wiederholungsklausur", p["text"])
             wd = next((w for w in ("Mo", "Di", "Mi", "Do", "Fr", "Sa") if (m["wd"] or "").startswith(w)), None)
             end = parse_time(m["b"]) if m["b"] else None
-            mins = (int(end[:2]) * 60 + int(end[3:]) - int(start[:2]) * 60 - int(start[3:])) if end else None
+            mins = int(m["min"]) if m["min"] else (int(end[:2]) * 60 + int(end[3:]) - int(start[:2]) * 60 - int(start[3:])) if end else None
             out.append({k: None for k in FACTS} | {
                 "title": title.rstrip(" /"), "code": code, "date": day, "start_time": start, "end_time": end, "duration_min": mins if mins and 30 <= mins <= 300 else None, "programs": [], "second_examiners": [],
                 "tags": re.findall(r"\bW?P\d+(?:\+\d+)?\b", " ".join(left + right)), "examiners": staff, "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
@@ -252,18 +252,43 @@ def _confirmed_by(con, mid: int, r: dict) -> str | None:
     for tag in r.get("tags") or []:
         if any(re.match(rf"{re.escape(tag.split('+')[0])}\b", q) for q in heads):
             return f"Name und Modulnummer {tag} stimmen mit dem Handbuch überein"
+    if any(title_key(a) == title_key(r["title"]) for v, in con.execute("SELECT aliases FROM modules WHERE id=? AND aliases IS NOT NULL", (mid,)) for a in json.loads(v)) and \
+            con.execute("SELECT 1 FROM evidence WHERE entity_type='module' AND entity_id=? AND field='aliases'", (mid,)).fetchone():
+        return "Das Handbuch nennt diese Bezeichnung für das Modul"
     staff = {person_key(n) for v in con.execute("SELECT responsible,lecturers FROM module_versions WHERE module_id=?", (mid,)) for x in v if x for n in json.loads(x)}
     hit = next((n for n in r["examiners"] if " " in n and person_key(n) in staff), None)
     return f"Name und Prüfer {hit} stimmen mit dem Handbuch überein" if hit else None
+
+
+_SAME = ((r"\bmathematics\b", "mathematik"), (r"\bstatistics\b", "statistik"), (r"ingenieurwesen\b", "ingenieure"), (r"^ingenieurmathematik", "mathematik"), (r"-fuer-ingenieure\b", ""), (r"(?<=\d)[ab]$", ""))
+
+
+def _german(title: str) -> str:
+    """Zweisprachige Pläne nennen den Titel doppelt: „Statistik 1 für … Statistics 1 for …“. Der deutsche Teil genügt."""
+    m = re.match(r"(.*\b(?:mathematik|statistik|analysis|algebra)\b.*?)\s+(?=(?:Mathematics|Statistics|Linear Algebra|Calculus)\b)", title, re.I)
+    return m[1] if m else title
+
+
+def _course_key(name: str) -> str:
+    """„Mathematics 2“, „Mathematik II“ und „Mathematik für Ingenieure 2“ meinen innerhalb eines Studiengangs dasselbe Modul."""
+    k = title_key(re.sub(r"\(.*?\)", "", name))
+    for a, b in _SAME:
+        k = re.sub(a, b, k)
+    return k
 
 
 def link(con, uid: int, r: dict) -> list[dict]:
     """Bezüge zu Modul, Studiengang und Prüfenden. Unsichere Zuordnungen bleiben gekennzeichnet und werden nie exportiert."""
     base = lambda s: title_key(re.sub(r"\(.*?\)", "", s))
     mods, progs, out = rows(con, "SELECT * FROM modules WHERE university_id=?", (uid,)), _programs(con, uid), []
-    key, codes = base(r["title"]), {slugify(c) for c in re.split(r"[,\s]+", r["code"] or "") if c}
+    key, codes = base(_german(r["title"])), {slugify(c) for c in re.split(r"[,\s]+", r["code"] or "") if c}
     exact = [m for m in mods if m["code"] and slugify(m["code"]) in codes]
     named = exact or [m for m in mods if key in {base(m["name"]), *(base(a) for a in m["aliases"] or [])}]
+    if not exact and r["programs"]:  # andere Schreibweise, aber nur innerhalb des genannten Studiengangs
+        labels, want = {slugify(x) for x in r["programs"]}, _course_key(_german(r["title"]))
+        ids = {p["module_id"] for p in progs if slugify(p["name"]) in labels}
+        own = [m for m in mods if m["id"] in ids]
+        named = [m for m in own if _course_key(m["name"]) == want] or [m for m in own if re.search(r"\d$", want) and _course_key(m["name"]).startswith(want + "-")] or named
     near = [p for p in progs if p["module_id"] in {m["id"] for m in named}]
     scope = {p["id"]: p for p in progs if p["faculty"] in {m["faculty"] for m in named}} if named else {}
     known = {}
@@ -303,7 +328,9 @@ def _tokens(s: str | None) -> set[str]:
 
 
 def _series(url: str) -> str:
-    return re.sub(r"[^a-z]+", "", urlsplit(url).path.rsplit("/", 1)[-1].lower())
+    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
+    part = re.search(r"(?:phase|teil|block)[-_ ]*(\d)", name)  # „Phase 1“ und „Phase 2“ ergänzen sich, keine ersetzt die andere
+    return re.sub(r"[^a-z]+", "", name) + (part[1] if part else "")
 
 
 def _end(start: str | None, minutes: int | None) -> str | None:
@@ -463,7 +490,7 @@ def _rate(con, eid: int, official: bool | None = None) -> None:
 def sources(con, unis: list[dict], ref: str | None = None) -> list[dict]:
     ids = [u["id"] for u in unis]
     return [dict(r) for r in con.execute(
-        "SELECT s.*,d.path,d.text_path,d.semester,d.program,d.published,d.quality FROM sources s JOIN documents d ON d.id=s.document_id "
+        "SELECT d.semester,s.*,d.path,d.text_path,d.program,d.published,d.quality FROM sources s JOIN documents d ON d.id=s.document_id "
         f"WHERE s.type='pruefungsplan' AND s.university_id IN ({','.join('?' * len(ids))}) ORDER BY d.published IS NOT NULL,d.published,s.id", ids)
         if not ref or ref in (str(r["id"]), r["url"])]
 
@@ -477,6 +504,11 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
         semester = s["semester"]
         if not semester and (m := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", "\n".join(p["text"] for p in load_text(s["text_path"])[:2]), re.I)):
             semester = f"WiSe {m[2]}/{m[3]}" if m[1].lower() == "winter" and m[3] else f"SoSe {m[2]}" if m[1].lower() == "sommer" else None
+        if not semester and (m := re.search(r"\b(WiSe|WS|SoSe|SS)\s*(?:20)?(\d\d)(?:\s?/\s?(?:20)?(\d\d))?\b", "\n".join(p["text"] for p in load_text(s["text_path"])[:1])[:1500])):
+            semester = f"WiSe 20{m[2]}/{m[3]}" if m[1][0] == "W" and m[3] else f"SoSe 20{m[2]}" if m[1][0] == "S" else None
+        own = con.execute("SELECT d.program FROM documents d JOIN sources s ON s.document_id=d.id WHERE s.id=?", (s["id"],)).fetchone()
+        for r in plan["listings"]:  # Plan eines einzelnen Studiengangs: gilt für jede Zeile, Spaltenkürzel sind keine Studiengänge
+            r["programs"] = [own[0]] if own and own[0] else [x for x in r["programs"] if not re.fullmatch(r"ancode|lps|st?po|mp|po", x, re.I)]
         names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}
         keep = [r for r in plan["listings"] if title_key(r["title"]) in names or MATH.search(r["title"])]
         res = {"source": s["id"], "semester": semester, "rows": plan["total"], "math": len(keep), "published": plan["published"]}
