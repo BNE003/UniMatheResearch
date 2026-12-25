@@ -1,0 +1,24 @@
+.venv/
+.playwright/
+tessdata/
+data/
+exports/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/settings.local.json
+
+# Das GitHub-Repo ist öffentlich: Projektdaten bleiben lokal.
+# Erst nach Umstellung auf "privat" bewusst freigeben (documents/ und database/ nie).
+config/app_topics.json
+catalog/
+database/
+documents/
+universities/
+research-data/
+analysis/
+validation/
+progress/
+reports/
+export/
+backups/

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Einstiegspunkt für alle Recherche-Werkzeuge. -I verhindert, dass Python Code
+# aus dem aktuellen Ordner (z. B. aus Downloads) lädt.
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+exec "$ROOT/.venv/bin/python" -I "$ROOT/tools/main.py" "$@"

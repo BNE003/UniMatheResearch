@@ -1,0 +1,13 @@
+requests
+httpx
+beautifulsoup4
+lxml
+pymupdf
+pdfplumber
+pypdf
+playwright
+pandas
+openpyxl
+rapidfuzz
+pydantic
+pytesseract
