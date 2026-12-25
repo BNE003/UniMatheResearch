@@ -63,6 +63,12 @@ def _points_from_cover(pages: list[dict]) -> list[dict]:
             cover |= {m[1]: m[2] for m in re.finditer(r"(?m)^[ \t]*(\d{1,2})[ \t]{2,}\S.*?[ \t]{2,}(\d{1,2})[ \t]*$", t[1])}
     head = r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b[ \t]*(?!\(Forts)([^\n]{0,70})$"
     found = {m[1] for p in pages for m in re.finditer(head, p["text"])}
+    if not cover and (t := re.search(r"(?m)^[ \t]*Aufgabe((?:[ \t]+\d{1,2}){3,})[ \t]+Σ[ \t]*$\n(?:.*\n){0,4}?[ \t]*Mögliche Punkte((?:[ \t]+\d{1,2}){3,})[ \t]+(\d{2,3}) ?\+ ?(\d{1,2})[ \t]*$", pages[0]["text"])):
+        nums, pts = t[1].split(), t[2].split()  # waagerechte Tabelle, Summe mit Zusatzpunkten „70+4“ (HTW Dresden)
+        if len(nums) == len(pts) and sum(map(int, pts)) == int(t[3]) + int(t[4]):
+            cover = dict(zip(nums, pts))
+            head = r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})(?:\.(?=[ \t]+[A-Z])|[ \t]*$)([^\n]*)$"
+            found = {m[1] for p in pages for m in re.finditer(head, p["text"])}
     if not cover or set(cover) != found:
         return pages  # Tabelle und Aufgaben müssen genau zusammenpassen
     return [p | {"text": re.sub(head, lambda m: f"Aufgabe {m[1]} ({cover[m[1]]} Punkte) {m[2]}", p["text"])} for p in pages]
@@ -97,6 +103,8 @@ def tasks(pages: list[dict]) -> list[dict]:
                 h = hits.setdefault(topic, [0, [], rx.search(text)[0].strip()])
                 h[0] += n
                 h[1].append(label)
+                if len(h[2]) < 3:  # als Zitat zu kurz, z. B. „i2“
+                    h[2] = next((x[0].strip() for x in rx.finditer(text) if len(x[0].strip()) >= 3), h[2])
         if re.search(r"\bR ?[23n] ?→|∈ ?R ?2\b|\b[fgWz] ?\([a-zA-Z] ?, ?[a-zA-Z](?: ?, ?[a-z])?\)", text):  # Funktionen mehrerer Veränderlicher
             for one, several in SEVERAL.items():
                 if one in hits:
@@ -124,14 +132,14 @@ def read(text_path: str) -> dict:
     pages = _points_from_cover(_points_below([p | {"text": _heading(p["text"])} for p in load_text(text_path)]))
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
-    d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
+    d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}|Feburuar) (20\d\d)", head)  # der Tippfehler steht so auf einer Klausur der HTW Dresden
     n = None if d else re.search(r"(?m)(?:^|\s)(\d{1,2})\.\s?(\d{1,2})\.\s?(20\d\d)[ \t]*(?::.*)?$", head)  # „30.08.2019“
-    term = _semester(int(d[1]), MONTHS.index(d[2]) + 1, int(d[3])) if d else _semester(*map(int, n.groups())) if n and int(n[2]) <= 12 else None
+    term = _semester(int(d[1]), [m[:3] for m in MONTHS].index(d[2][:3]) + 1, int(d[3])) if d else _semester(*map(int, n.groups())) if n and int(n[2]) <= 12 else None
     d = d or (n and [n[0].strip()])
     if not term and (s := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", head)) and (s[1] == "Sommer" or s[3]):
         term = f"WiSe {s[2]}/{s[3]}" if s[1] == "Winter" else f"SoSe {s[2]}"
     return {"semester": term, "date": d and d[0],
-            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"Klausurdauer:[ \t]+(?:2 x )?(\d+) min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
+            "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"Bearbeitungszeit für die Klausur beträgt (\d+) Min") or line(r"Klausurdauer:[ \t]+(?:2 x )?(\d+) min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
             "points": line(r"(?:Gesamtpunktzahl|Punktzahl Gesamt):[ \t]+(\d+)") or line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
@@ -147,6 +155,8 @@ def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None =
         if e["points"] and float(e["points"][0]) in (whole, part, whole - part):
             e["points"] = (f"{part:g}", e["points"][1])
     total, pts = sum(t["points"] for t in e["tasks"]), e["points"] and float(e["points"][0])
+    if pts and (z := re.search(r"insgesamt\s+\d+\s+Punkte\D{0,5}(\d{1,2}) davon sind Zusatzpunkte", load_text(src["text_path"])[0]["text"])) and total == pts - int(z[1]):
+        pts = total  # Zusatzpunkte sind keiner Aufgabe zugeordnet
     qs = [t for t in e["tasks"] if t["topics"]]
     lost = [t["number"] for t in e["tasks"] if not t["topics"]]
     line = f"{src['id']} {src['url'].rsplit('/', 1)[-1]} | {e['semester']} | {len(qs)}/{len(e['tasks'])} Aufgaben | {total:g}/{pts or 0:g} P. | " + " · ".join(f"{t['number']}:" + ",".join(x["topic"] for x in t["topics"] if x["role"] == "main") for t in qs)
@@ -165,7 +175,7 @@ def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None =
     for t in qs:
         words = t.pop("words")
         for x in t["topics"]:
-            if x["role"] == "main" and (hit := check_quote(src["text_path"], t["page"], words[x["topic"]]))[0] == "passed":
+            if x["role"] == "main" and len(words[x["topic"]]) >= 3 and (hit := check_quote(src["text_path"], t["page"], words[x["topic"]]))[0] == "passed":
                 seen.setdefault(x["topic"], {"topic": x["topic"], "quote": words[x["topic"]][:120], "page": hit[1], "occurrences": 0})["occurrences"] += 1
     rec = {"type": "exam", "module": module, "title": name, "exam_type": exam_type, "access": "public", "questions": qs, "evidence": ev, "notes": "Automatisch ausgewertet, Aufgaben ohne erkanntes Thema: " + (", ".join(lost) or "keine"),
            **{k: v for k, v in (("semester", e["semester"]), ("lecturer", lecturer), ("programs", programs), ("duration_min", e["duration"] and int(e["duration"][0])), ("points", pts), ("aids", e["aids"] and e["aids"][0][:200])) if v}}

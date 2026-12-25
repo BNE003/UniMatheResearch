@@ -752,5 +752,57 @@ Bauingenieure I N102-S"""
         self.assertEqual([x[1] for x in harvest._people(seg, r"dozent\S*")[1]], ["Muster", "Beispiel"])
 
 
+class PackageNineTests(Base):
+    def test_column_rows(self):
+        """Zwei Prüfungszeiträume ergeben zwei Termine, derselbe Termin in zwei Studiengängen einen."""
+        from unires.exam_dates import column_rows
+        soest = ["Mathematik 1      MA2010     Modul+V    Muster    Beispiel    1    FPO 26    Klausur        29.01.2027        12.03.2027",
+                 "Mathematik 2      MA2030     Modul+V    Muster    Beispiel    2    FPO 26    Klausur                          08.03.2027"]
+        kiel = ["Bachelor Elektrotechnik     1       MA1      Mathematik 1       Muster C.      13.01.2027 13:00-15:00     C02", "Bachelor Informatik   3(K)    11915 MA1     Mathematik 1     Muster C.    13.01.2027 13:00-15:00     C02"]
+        wh = ["SLA-2023   SLA   2023   6   2027-02-02 11:00   Klausur   60 Statistik und Lineare Algebra      Laura Muster       Kim Beispiel"]
+        hagen = ["Analysis 2      Mo 25.01.2027     14:30    16:00     1,5    KL       Muster      Beispiel     Dritte      Audimax"]
+        got = column_rows([{"page": 1, "text": "\n".join(soest + kiel + wh + hagen)}], "confirmed", "https://example.org/MB-Pruefungsplan.pdf")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"]) for r in got], [
+            ("Mathematik 1", "2027-01-29", None, None), ("Mathematik 1", "2027-03-12", None, None), ("Mathematik 2", "2027-03-08", None, None),
+            ("Mathematik 1", "2027-01-13", "13:00", 120), ("Statistik und Lineare Algebra", "2027-02-02", "11:00", 60), ("Analysis 2", "2027-01-25", "14:30", 90)])
+        self.assertEqual((got[0]["programs"], got[3]["examiners"], got[3]["programs"][1:], got[4]["second_examiners"]), (["Maschinenbau"], ["C. Muster"], ["Elektrotechnik", "Informatik"], ["Kim Beispiel"]))
+
+    def test_column_rows_stay_fast(self):
+        import time
+        from unires.exam_dates import column_rows
+        t = time.time()
+        column_rows([{"page": 1, "text": "\n".join(["Wort  " * 60] * 200)}], "confirmed")
+        self.assertLess(time.time() - t, 2)
+
+    def test_initial_is_not_a_title(self):
+        from unires.textutil import person_key
+        self.assertEqual([person_key(x) for x in ("C. Muster", "Prof. Dr. h. c. Muster", "Muster, Claus")], ["c-muster", "muster", "claus-muster"])
+
+    def test_ects_quote_long_enough(self):
+        value, _, quote = harvest._ects([(1, "ECTS-Punkte:"), (1, "5")])
+        self.assertEqual((value, quote), (5, "ECTS-Punkte: 5"))
+
+    def test_people_kiel_and_ulm(self):
+        kiel = [(1, "Lehrperson(en)"), (1, "Prof. Dr. Muster, Claus (c.muster@example.org)"), (1, "Wird angeboten zum")]
+        _, got = harvest._people(kiel, r"dozent\S*")
+        self.assertEqual([x[1] for x in got], ["Claus Muster"])
+        self.assertNotIn("@", got[0][2])
+        ulm = [(1, "Modulverantwortung                    Lehrpersonal"), (1, "Prof. Dr. Anna Muster                 Prof. Dr. Kim Beispiel")]
+        self.assertEqual([x[1] for x in harvest._people(ulm, "modulverantw")[1]], ["Anna Muster"])
+        self.assertEqual([x[1] for x in harvest._people(ulm, "lehrende")[1]], ["Kim Beispiel"])
+
+    def test_words_with_two_meanings(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        self.assertNotIn("group_axioms", ids("Die Studierenden können in Gruppen Aufgaben lösen"))
+        self.assertIn("group_axioms", ids("Algebraische Strukturen: Gruppen, Ringe"))
+        self.assertEqual(ids("Volumen von Rotationskörpern") & {"integral_applications", "geometric_transformations"}, {"integral_applications"})
+        self.assertEqual(ids("Gradient, Divergenz, Rotation") & {"surface_integrals", "geometric_transformations"}, {"surface_integrals"})
+
+    def test_cover_table_with_extra_points(self):
+        cover = "Aufgabe   1   2   3   Σ\nErreichte Punkte\nMögliche Punkte   10   8   4   18+4\n"
+        pages = papers._points_from_cover([{"page": 1, "text": cover}, {"page": 2, "text": "Aufgabe 1. Gegeben sei x\nAufgabe 2\nAufgabe 3\n"}])
+        self.assertIn("Aufgabe 2 (8 Punkte)", pages[1]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

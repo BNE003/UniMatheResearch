@@ -33,7 +33,10 @@ def person_key(name: str) -> str:
     if "," in s:
         last, first = s.split(",", 1)
         s = f"{first} {last}"
-    return slugify(s)
+    key = slugify(s)
+    if (m := re.search(r"(?:^|\s)([CH])\. ?([A-ZÄÖÜ][\w-]+)$", name)) and slugify(m[2]) == key:  # „C. Neumann“: Vorname, nicht „h. c.“
+        return f"{m[1].lower()}-{key}"
+    return key
 
 
 def semester_key(v: str | None) -> tuple[int, int]:

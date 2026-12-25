@@ -22,7 +22,7 @@ WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 FACTS = ("date", "start_time", "duration_min", "room", "aids", "aids_note", "exam_form", "attempt", "code", "registration_deadline", "end_time", "regulation", "faculty")
 CORE = ("date", "start_time", "duration_min", "aids", "room")  # Änderungen daran sind für Studierende wichtig
 # Nur mathematische Prüfungen speichern, der Rest des Plans wird nicht gebraucht.
-MATH = re.compile(r"(?<!studierende der )(?<!stud. der )mathe|statisti|stochasti|numeri|algebra|(?<!textual )analysis\b(?!.*(business|daten|system|\bin fi))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra", re.I)
+MATH = re.compile(r"(?<!studierende der )(?<!stud. der )mathe|statisti|stochasti|numeri|algebra|(?<!textual )analysis\b(?!.*(business|daten|system|\bin fi))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra|diskrete strukturen", re.I)
 _HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$"),
          ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn|^start$"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
          ("title", r"fach|modul|prüfung|veranstaltung|bezeichnung")]
@@ -159,7 +159,7 @@ def read_plan(src: dict) -> dict:
     prov = bool(re.search(r"vorläufig|entwurf|unverbindlich", text, re.I))
     highlight = bool(re.search(r"(änderung|anpassung)\w*[^.\n]{0,40}(gelb|markiert|farbig)", text, re.I))
     out, total, cols, width = [], 0, None, 0
-    if blocks := session_rows(path, pages, "confirmed") or organizer_rows(pages, "provisional" if prov else "confirmed") or numbered_rows(pages, "provisional" if prov else "confirmed"):
+    if blocks := session_rows(path, pages, "confirmed") or organizer_rows(pages, "provisional" if prov else "confirmed") or numbered_rows(pages, "provisional" if prov else "confirmed") or column_rows(pages, "provisional" if prov else "confirmed", src["url"]):
         return {"listings": blocks, "total": len(blocks), "published": published(pages) or src["published"]}
     for page, above, body, lit in (_pdf_tables if path.suffix == ".pdf" else _html_tables)(path):
         for i, row in enumerate(body):
@@ -285,6 +285,55 @@ def numbered_rows(pages: list[dict], status: str) -> list[dict]:
     return list(out.values()) if total >= 3 else []
 
 
+_W = r"[ \t]{2,}"
+_C = r"\S+(?: \S+)*"  # eine Zelle: Wörter mit genau einem Leerzeichen. Eindeutig, sonst dauert die Suche ewig
+# Je Hochschule das Muster einer Textzeile. Alle nennen Titel, Termin und Prüfende in festen Spalten.
+_COLUMNS = (
+    # FH Südwestfalen, Soest: „Mathematik 1   MA2010   Modul+V   Schülke   Schaaf   1   FPO 26   Klausur   29.01.2027   12.03.2027“, je Prüfungszeitraum ein Datum
+    re.compile(rf"^\s*(?P<title>{_C}){_W}(?P<code>[A-Z]{{2}}\d{{4,5}}){_W}Modul(?: ?\+ ?V)?{_W}(?P<who>{_C}){_W}(?P<second>{_C}){_W}\d{_W}FPO \d\d{_W}(?P<form>Klausur)\b(?P<days>.*)$"),
+    # FH Südwestfalen, Hagen: „Analysis 2   Mo 25.01.2027   8:30   10:00   1,5   KL   Hüser   Meyer   Grohs   Audimax“
+    re.compile(rf"^\s*(?P<title>{_C}){_W}(?:Mo|Di|Mi|Do|Fr|Sa) (?P<days>\d\d\.\d\d\.20\d\d){_W}(?P<a>\d{{1,2}}:\d\d){_W}(?P<b>\d{{1,2}}:\d\d){_W}\d,\d{_W}(?P<form>KL)\w?{_W}(?P<who>{_C}){_W}(?P<second>{_C}){_W}"),
+    # HAW Kiel: „Bachelor Elektrotechnik   1   MA1   Mathematik 1   Neumann C.   13.01.2027 13:00-15:00“
+    re.compile(rf"^\s*(?P<prog>{_C}){_W}\d\S*{_W}(?:\d{{5}} +)?(?P<code>{_C}){_W}(?P<title>{_C}){_W}(?P<who>{_C}){_W}(?P<days>\d\d\.\d\d\.20\d\d) (?P<a>\d\d:\d\d)-(?P<b>\d\d:\d\d)"),
+    # Westfälische Hochschule: „SLA-2023   SLA   2023   6   2027-02-02 11:00   Klausur   60 Statistik und Lineare Algebra   Laura Anderle   Michael Schmeing“
+    re.compile(rf"^(?P<code>\S+-20\d\d)\s+\S+\s+20\d\d\s+\d+\s+(?P<days>20\d\d-\d\d-\d\d) (?P<a>\d\d:\d\d)\s+(?P<form>{_C}){_W}(?P<min>\d{{2,3}}) (?P<title>{_C}){_W}(?P<who>{_C}){_W}(?P<second>{_C})(?:{_W}|$)"),
+)
+_PROGRAM_OF = ((r"/MB-Pruefungsplan", "Maschinenbau"), (r"/WIM-Pruefungsplan", "Wirtschaftsingenieurwesen Maschinenbau"), (r"/AInf-DTB-", "Angewandte Informatik/Digitale Technologien"))
+
+
+def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
+    """Pläne mit festen Textspalten (siehe _COLUMNS). Gleiche Prüfung mehrerer Studiengänge oder Ordnungen: ein Eintrag."""
+    found, total = {}, 0
+    plan = next((name for rx, name in _PROGRAM_OF if re.search(rx, url)), None)
+    for p in pages:
+        for ln in p["text"].splitlines():
+            m = next((m for rx in _COLUMNS if (m := rx.match(ln))), None)
+            if not m or (m.groupdict().get("form") or "Klausur") not in ("Klausur", "KL") and "Klausur" not in m["form"]:
+                continue
+            g = m.groupdict()
+            total += 1
+            minutes = int(g["min"]) if g.get("min") else None
+            if g.get("b"):
+                minutes = (lambda a, b: int(b[0]) * 60 + int(b[1]) - int(a[0]) * 60 - int(a[1]))(g["a"].split(":"), g["b"].split(":"))
+            for d in re.findall(rf"20\d\d-\d\d-\d\d|{_DATE}", g["days"]):
+                day = d if d[4] == "-" else parse_date(re.sub(r"([A-Za-zä]{3})[a-zä]*\.? ?", lambda x: f"{_MONTHS.get(x[1].lower(), 99)}.", d).replace(" ", ""))
+                if not day:
+                    continue
+                r = found.setdefault((day, g.get("a"), g["title"]), {k: None for k in FACTS} | {
+                    "title": g["title"], "code": g.get("code"), "date": day, "start_time": parse_time(g["a"]) if g.get("a") else None, "duration_min": minutes if minutes and 30 <= minutes <= 300 else None,
+                    "exam_form": "Klausur", "examiners": [], "second_examiners": [], "programs": [plan] if plan else [], "tags": [], "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
+                    "attempt": None, "heading": None, "weekday": None, "notes": None, "agrees": True})
+                for key, who in (("examiners", g["who"]), ("second_examiners", g.get("second"))):
+                    who = re.sub(r"^([A-ZÄÖÜ][\w-]+) ([A-Z])\.$", r"\2. \1", who or "")  # „Neumann C.“
+                    if who and who not in r[key]:
+                        r[key].append(who)
+                if g.get("code") and g["code"] not in r["code"].split(", "):
+                    r["code"] += f", {g['code']}"
+                if (prog := re.sub(r"^Bach(?:elor|\.)?[ -]", "", g.get("prog") or "")) and prog not in r["programs"]:
+                    r["programs"].append(prog)
+    return list(found.values()) if total >= 5 else []
+
+
 def session_rows(path, pages: list[dict], status: str) -> list[dict]:
     """Suchmaske der HTW Dresden: Datum ohne Jahr, das Jahr nennt die Überschrift „Prüfungsabschnitt 01.02.-20.02.2027“.
     Liegt ein Tag außerhalb dieses Abschnitts, bleibt er weg. Eine Zeile je Jahrgang, dieselbe Prüfung zählt einmal."""
@@ -405,7 +454,7 @@ def link(con, uid: int, r: dict) -> list[dict]:
     mods, progs, out = rows(con, "SELECT * FROM modules WHERE university_id=?", (uid,)), _programs(con, uid), []
     key, codes = base(_german(r["title"])), {slugify(c) for c in re.split(r"[,\s]+", r["code"] or "") if c}
     exact = [m for m in mods if m["code"] and slugify(m["code"]) in codes]
-    named = exact or [m for m in mods if key in {base(m["name"]), *(base(a) for a in m["aliases"] or [])}]
+    named = exact or [m for m in mods if key in {base(m["name"]), title_key(m["name"]), *(base(a) for a in m["aliases"] or [])}]  # „Mathematik 3 Numerik“ und „Mathematik 3 (Numerik)“
     if not exact and r["programs"]:  # andere Schreibweise, aber nur innerhalb des genannten Studiengangs
         labels, want = {slugify(x) for x in r["programs"]}, _course_key(_german(r["title"]))
         ids = {p["module_id"] for p in progs if slugify(p["name"]) in labels}
