@@ -115,23 +115,48 @@ def _ects(seg):
 
 
 def _people(seg, label):
-    for i, (page, ln) in enumerate(seg[:70]):
+    for i, (page, ln) in enumerate(seg):
         if not (m := re.search(label, ln, re.I)):
             continue
         found, tail = [], [ln[m.end():]] + [t for _, t in seg[i + 1:i + 12]]
         for k, t in enumerate(tail):
             hits = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(t)]
-            plain = re.match(r"^\s*((?:[A-ZÄÖÜ][\w-]+ )(?:[A-Z]\. )?[A-ZÄÖÜ][\w-]+)\s*(?:\(|$)", t) or re.match(r"^\s*([A-ZÄÖÜ][\w-]+, [A-ZÄÖÜ][a-zäöü]+)\s*$", t)
+            plain = re.match(r"^\s*((?:[A-ZÄÖÜ][\w-]+ )(?:[A-Z]\. )?[A-ZÄÖÜ][\w-]+)\s*(?:\(|$)", t)
             if not hits and not found and plain and k <= 1 and not LABELS.search(t):
-                n = plain[1].split(", ")
-                if len(n) == 1 or n[1] in FIRST_NAMES:
-                    hits = [("", " ".join(reversed(n)), plain[1])]
+                hits = [("", plain[1], plain[1])]
+            elif not hits and not found and k <= (0 if tail[0].strip(" :()/*-") else 1):
+                hits = _surnames(t)
             if not hits and (k > 1 or (k == 1 and found)):
                 break
             found += hits
         if found:
             return page, list({x[1]: x for x in found}.values())
     return None
+
+
+def _surnames(t: str) -> list[tuple[str, str, str]]:
+    """„Prof. Dr. Hainzl“ oder „Kaiser, Kreuzer, Harks“: nur Nachnamen. Den vollen Namen ergänzt harvest() aus dem Personalverzeichnis."""
+    cell = _squash(re.split(r"\s{3,}", re.sub(r"^\s*(\([a-z/]+\)|[:*/])*\s*", "", t))[0])
+    one = r"(?:(?:Prof|PD|Dr|apl)\.? )*[A-ZÄÖÜ][a-zäöüß]{2,}(?:-[A-ZÄÖÜ][a-zäöüß]+)?"
+    if not re.fullmatch(rf"{one}(?:(?:, | und |/| / ){one})*", cell) or LABELS.search(cell):
+        return []
+    out = []
+    for part in re.split(r", | und | ?/ ?", cell):
+        m = re.fullmatch(r"((?:(?:Prof|PD|Dr|apl)\.? )*)(.+)", part)
+        out.append((m[1].strip(), m[2], part))
+    return out
+
+
+def _full_names(con, uni_id: int, people):
+    """Nachnamen auflösen, wenn sie an der Hochschule eindeutig sind. „Müller-Gronbach, Rudolf“ können zwei Personen sein:
+    Ist „Rudolf“ selbst als Nachname bekannt, bleiben es zwei, sonst ist es der Vorname."""
+    from .store import find_lecturer
+    if not people:
+        return people
+    page, ps = people
+    if len(ps) == 2 and " " not in ps[0][1] + ps[1][1] and ps[1][1] in FIRST_NAMES and not find_lecturer(con, uni_id, ps[1][1]):
+        return page, [(ps[0][0], f"{ps[1][1]} {ps[0][1]}", f"{ps[0][2]}, {ps[1][2]}")]
+    return page, [(p[0], (find_lecturer(con, uni_id, p[1]) or {"name": p[1]})["name"] if " " not in p[1] else p[1], p[2]) for p in ps]
 
 
 def _duration(seg):
@@ -203,7 +228,7 @@ def read(text_path: str) -> list[dict]:
 
 
 def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str = "B.Sc.", dry: bool = False, skip: str | None = None) -> list[str]:
-    from .store import check_quote, save
+    from .store import check_quote, find_lecturer, save
     url, seen, out, records = src["url"], {}, [], []
     base = lambda s: title_key(re.sub(r"\s*\(.*", "", s))
     known = [m | {"ids": {r[0] for r in con.execute("SELECT topic_id FROM topic_evidence WHERE module_id=? AND kind IN ('module_handbook','indirect')", (m["id"],))}}
@@ -217,6 +242,8 @@ def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str 
         m["topics"] = [x for x in m["topics"] if x["quote"]]
         if skip and re.search(skip, m["name"], re.I):
             continue
+        for k in ("responsible", "lecturers"):
+            m[k] = _full_names(con, uni["id"], m.get(k))
         ids, name, same = {t["topic"] for t in m["topics"]}, m["name"], False
         code = (m["code"] or "").removeprefix("PN ") or None
         like = [x for x in known if (code and x["code"] == code) or base(x["name"]) == base(name)]
@@ -248,6 +275,8 @@ def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str 
                 v[key] = [x[1] for x in who[1]]
                 v["evidence"].append(ev(who[0], who[1][0][2], key))
                 for title, n, raw in who[1]:
+                    if " " not in n or find_lecturer(con, uni["id"], n):
+                        continue  # nur Nachname: keine Person anlegen; bekannte Personen nicht doppelt belegen
                     seen.setdefault(person_key(n), {"type": "lecturer", "name": n, "evidence": [ev(who[0], raw, "name", *(["academic_title"] if title else []))]} | ({"academic_title": title} if title else {}))
         records.append(v)
         for kind in ("module_handbook", "indirect"):

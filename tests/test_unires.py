@@ -549,6 +549,15 @@ class HarvestTests(unittest.TestCase):
         self.assertLessEqual({"eigenvalues", "eigenvectors"}, found)
         self.assertFalse(found & {"limits_functions", "kernel_image", "trees", "determinant_properties"})  # feste Wendungen und Literatur zählen nicht
 
+    def test_handbook_with_surnames_only(self):
+        """LMU: „Prof. Dr. Hainzl“, Passau: „Kaiser, Müller-Gronbach“. Auch wenn die Angabe weit unten im Modul steht."""
+        seg = lambda *ls: [(1, x) for x in ("Inhalt",) * 90 + ls]
+        got = lambda *ls: [x[1] for x in (harvest._people(seg(*ls), "modulverantwortlich\\S*") or (0, []))[1]]
+        self.assertEqual(got("Modulverantwortliche/r    Prof. Dr. Hainzl", "Unterrichtssprache(n)    Deutsch"), ["Hainzl"])
+        self.assertEqual(got("Modulverantwortliche(r)    Kaiser, Müller-Gronbach, Sauer", "Module convenor"), ["Kaiser", "Müller-Gronbach", "Sauer"])
+        self.assertEqual(got("Modulverantwortliche(r)    Thomas Augustin"), ["Thomas Augustin"])
+        self.assertEqual(got("Modulverantwortliche/r", "Unterrichtssprache(n)    Deutsch"), [])
+
     def test_plan_without_table_lines(self):
         rows = exam_dates.text_rows([{"page": 1, "text": "Mathematik für Wirtschaft     Mittwoch, 10. Februar 2027    14:30-16:00 Uhr   SP   35400   Prof. Dr. Anna Muster\n"
                                       "Do  11.02.2027  13.00—15.00  WP3  P10  Stochastik   Beispiel  H\nFr  02.04.2027  10.00—12.00  WP1  Numerik  Beispiel   W\nH = Hauptklausur, W = Wiederholungsklausur\nOptimierung   Beispiel   H"}], "confirmed")

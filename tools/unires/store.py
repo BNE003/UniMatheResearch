@@ -96,7 +96,8 @@ def find_lecturer(con, uni_id: int, name: str) -> dict | None:
     """Voller Name, oder Nachname, wenn er an der Hochschule eindeutig ist."""
     k = person_key(name)
     ls = rows(con, "SELECT * FROM lecturers WHERE university_id=?", (uni_id,))
-    hits = [x for x in ls if x["key"] == k] or ([x for x in ls if x["key"].split("-")[-1] == k] if k and "-" not in k else [])
+    alone = k and " " not in re.sub(r"\b(Prof|Dr|PD|apl)\b\.?", "", name).strip()  # auch Doppelnamen wie Müller-Gronbach
+    hits = [x for x in ls if x["key"] == k] or ([x for x in ls if x["key"].endswith("-" + k) and slugify(x["name"].split(" ")[-1]) == k] if alone else [])
     if not hits and "-" in k:  # "B. Vexler" und "Boris Vexler", sofern eindeutig
         first, last = k.split("-")[0], k.split("-")[-1]
         hits = [x for x in ls if x["key"].split("-")[-1] == last and 1 in (len(first), len(x["key"].split("-")[0])) and x["key"][0] == first[0]]

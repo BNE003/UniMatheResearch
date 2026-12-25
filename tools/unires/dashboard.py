@@ -23,7 +23,8 @@ def overview(con) -> dict:
     mods = rows(con, "SELECT m.id,m.name,m.code,m.status,m.faculty,m.university_id,u.name AS university,u.state FROM modules m JOIN universities u ON u.id=m.university_id ORDER BY u.name,m.name")
     for m in mods:
         m["programs"] = [f"{r[0]} {r[1]}" for r in con.execute("SELECT p.name,p.degree FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=? ORDER BY p.name", (m["id"],))]
-        m["lecturers"] = [r[0] for r in con.execute("SELECT DISTINCT o.name FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id WHERE f.module_id=? ORDER BY 1", (m["id"],))]
+        m["lecturers"] = [r[0] for r in con.execute("SELECT DISTINCT o.name FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id WHERE f.module_id=? "
+                                                     "UNION SELECT l.name FROM exams e JOIN lecturers l ON l.id=e.lecturer_id WHERE e.module_id=? ORDER BY 1", (m["id"], m["id"]))]
         latest = max(rows(con, "SELECT version,responsible,lecturers FROM module_versions WHERE module_id=? AND (responsible IS NOT NULL OR lecturers IS NOT NULL)", (m["id"],)),
                      key=lambda v: semester_key(v["version"]), default={})
         m["lecturers"] = sorted({*m["lecturers"], *(latest.get("responsible") or []), *(latest.get("lecturers") or [])})

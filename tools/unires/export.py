@@ -116,6 +116,8 @@ def export(con, unis: list[dict], out: Path) -> dict:
             for r in con.execute("SELECT DISTINCT l.key,l.name,o.role,f.semester FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id "
                                  "JOIN lecturers l ON l.id=o.lecturer_id WHERE f.module_id=?", (m["id"],)):
                 seen(r["key"], r["role"], r["semester"])
+            for r in con.execute("SELECT DISTINCT l.key,e.semester FROM exams e JOIN lecturers l ON l.id=e.lecturer_id WHERE e.module_id=? AND e.semester IS NOT NULL", (m["id"],)):
+                seen(r["key"], "examiner", r["semester"])
             keys = {r["name"]: r["key"] for r in con.execute("SELECT name,key FROM lecturers WHERE university_id=?", (u["id"],))}
             for mv in rows(con, "SELECT version,responsible,lecturers FROM module_versions WHERE module_id=?", (m["id"],)):
                 # Im Handbuch genannt heißt nicht, dass die Person in diesem Semester gelesen hat: eigene Rolle.
