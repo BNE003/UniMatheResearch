@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, exam_dates, gaps, store
+from . import config, exam_dates, gaps, hunt, store
 from .db import connect, rows
 from .profiles import build, learning_plan
 from .quality import READY, TRUST, module_quality
@@ -30,11 +30,11 @@ def overview(con) -> dict:
         m["topics"] = n(f"SELECT COUNT(DISTINCT topic_id) FROM topic_evidence WHERE module_id={int(m['id'])} AND review='verified' AND kind<>'other_institution'")
         m["profiles"] = n(f"SELECT COUNT(*) FROM profiles WHERE module_id={int(m['id'])}")
     k = {"Hochschulen": n("SELECT COUNT(DISTINCT university_id) FROM modules"), "Studiengänge": n("SELECT COUNT(*) FROM programs"), "Module": len(mods),
-         "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Dokumente": n("SELECT COUNT(*) FROM documents"),
+         "Lehrende": n("SELECT COUNT(*) FROM lecturers"), "Fundstellen Klausuren": sum(x["examFinds"] for x in (st := hunt.stats(con))), "Übungsblätter und Skripte": sum(x["sheets"] + x["scripts"] for x in st),
          "Tatsächliche Klausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type='past_exam' AND duplicate_of IS NULL"),
          "Übungsklausuren": n("SELECT COUNT(*) FROM exams WHERE exam_type IN ('official_practice_exam','exercise_exam') AND duplicate_of IS NULL"),
          "Offene Belege": n("SELECT (SELECT COUNT(*) FROM evidence WHERE review='open')+(SELECT COUNT(*) FROM topic_evidence WHERE review='open')")}
-    return {"token": TOKEN, "kpis": k, "universities": unis, "modules": mods, "tasks": store.tasks(con, [u["id"] for u in unis]),
+    return {"token": TOKEN, "stats": st, "kpis": k, "universities": unis, "modules": mods, "tasks": store.tasks(con, [u["id"] for u in unis]),
             "conflicts": rows(con, "SELECT c.description,c.status,c.resolution,u.name AS university FROM conflicts c JOIN universities u ON u.id=c.university_id ORDER BY c.status,c.id"),
             "activity": rows(con, "SELECT at,message FROM activity ORDER BY id DESC LIMIT 25"),
             "failed": rows(con, "SELECT url,error FROM sources WHERE status='failed' ORDER BY id DESC")}
@@ -70,6 +70,8 @@ def module(con, mid: int) -> dict:
         p["plan"] = learning_plan(ts)
         p["topics"] = [{**t, "title": cat[t["topic_id"]]["title"]["de"], "area": cat[t["topic_id"]]["areaId"], "app": cat[t["topic_id"]]["unimathe"]} for t in ts]
     m["evidence"] = ev
+    m["finds"] = [{**s, "accessLabel": hunt.ACCESS[s["access"]], "typeLabel": {**hunt.EXAMS, **hunt.MATERIAL}[s["type"]]} for s in hunt.finds(con, mid)]
+    m["searches"] = rows(con, "SELECT query,at,json_array_length(results) AS n FROM searches WHERE module_id=? ORDER BY at", (mid,))
     m["quality"] = module_quality(con, m)
     m["dates"] = [e for e in exam_dates.listing(con, "e.university_id=?", (m["university_id"],)) if any(x["ref_id"] == mid for x in e["modules"])]
     m["exams"] = rows(con, "SELECT x.*,l.name AS lecturer,s.document_id,s.url FROM exams x LEFT JOIN lecturers l ON l.id=x.lecturer_id LEFT JOIN sources s ON s.id=x.source_id WHERE module_id=?", (mid,))

@@ -122,6 +122,9 @@ CREATE TABLE IF NOT EXISTS state_lists(
   state TEXT PRIMARY KEY, source_url TEXT NOT NULL, expected INTEGER NOT NULL, notes TEXT, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS activity(
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, university_id INTEGER, message TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS searches(
+  id INTEGER PRIMARY KEY, norm TEXT NOT NULL UNIQUE, query TEXT NOT NULL, domains TEXT NOT NULL DEFAULT '[]', university_id INTEGER, module_id INTEGER,
+  results TEXT NOT NULL DEFAULT '[]', hits INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_evidence_entity ON evidence(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS ix_topic_evidence ON topic_evidence(module_id, topic_id);
 CREATE TABLE IF NOT EXISTS gap_status(
@@ -155,6 +158,12 @@ def connect() -> sqlite3.Connection:
 
 def _migrate(con) -> None:
     """Ältere Datenbanken ergänzen. Nur berechnete Spalten werden ersetzt, Recherchedaten nie."""
+    for table, new in (("sources", {"module_id": "INTEGER", "lecturer": "TEXT", "semester": "TEXT", "access": "TEXT", "excluded": "TEXT", "hits": "INTEGER NOT NULL DEFAULT 0"}),
+                       ("tasks", {"started_at": "TEXT", "seconds": "INTEGER", "tokens": "INTEGER"})):
+        have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+        for c, kind in new.items():
+            if c not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
     cols = {r["name"] for r in con.execute("PRAGMA table_info(profile_topics)")}
     if "confidence" not in cols:
         return

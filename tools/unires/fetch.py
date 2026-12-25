@@ -122,6 +122,20 @@ def add_source(con, url, uni_id=None, type_=None, title=None) -> int:
     return con.execute("SELECT id FROM sources WHERE url=?", (url,)).fetchone()[0]
 
 
+def platform_text(url: str, text: str) -> str | None:
+    """Auf Dokumentenplattformen nur Titel und öffentlich gezeigter Inhalt, ohne Namen von Hochladenden und fremde Vorschläge."""
+    if not urlsplit(url).netloc.endswith("scribd.com") or "/document/" not in url:
+        return None
+    lines = text.splitlines()
+    title = next((ln for ln in lines if ln.strip()), "")
+    start = next((i for i, ln in enumerate(lines) if ln.startswith(("Als PDF", "Download as"))), None)
+    if start is None:
+        return None
+    end = next((i for i, ln in enumerate(lines) if i > start and ln.startswith(("Das könnte Ihnen auch gefallen", "You might also like"))), len(lines))
+    body = [ln for ln in lines[start + 1:end] if ln.strip() not in ("Herunterladen", "Download")]
+    return "\n".join([title, *body]) if len(" ".join(body)) > 200 else None
+
+
 def _has_login(html: bytes, text: str) -> bool:
     return b'type="password"' in html.lower().replace(b"'", b'"') and len(text) < 1500
 
@@ -137,6 +151,7 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
     sid = add_source(con, url, uni_id, type_)
     row = _row(con, sid)
     if row["text_path"] and (config.TEXTS / row["text_path"]).exists() and not (refresh or force_ocr or render):
+        con.execute("UPDATE sources SET hits=hits+1 WHERE id=?", (sid,))
         return {**row, "cached": True}
     try:
         with HostGate(urlsplit(url).netloc):
@@ -153,6 +168,9 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
                     title, text = extract.extract_html(body)
                 if _has_login(body, text):
                     raise FetchError("Anmeldung erforderlich")
+                shown = platform_text(url, text)
+                if shown:
+                    body, is_html, ctype, method = shown.encode(), False, "text/plain", "platform"
         sha = hashlib.sha256(body).hexdigest()
         doc = con.execute("SELECT * FROM documents WHERE sha256=?", (sha,)).fetchone()
         if doc and (config.TEXTS / doc["text_path"]).exists() and not force_ocr:
@@ -181,7 +199,8 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
         # Ein fehlgeschlagener Neuabruf darf eine bereits gute Fassung nicht entwerten.
         with tx(con):
             con.execute("UPDATE sources SET status=CASE WHEN document_id IS NULL THEN 'failed' ELSE status END,"
-                        "error=?,fetched_at=? WHERE id=?", (str(e), now(), sid))
+                        "error=?,fetched_at=?,access=CASE WHEN document_id IS NULL THEN ? ELSE access END WHERE id=?",
+                        (str(e), now(), "login_required" if "Anmeldung" in str(e) or "Login" in str(e) else "unavailable", sid))
         raise FetchError(str(e)) from e
     with tx(con):
         if pages is not None:
@@ -193,8 +212,8 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
                  title or row["title"], type_ or row["type"], uni_id or row["university_id"], now()))
         did = con.execute("SELECT id FROM documents WHERE sha256=?", (sha,)).fetchone()[0]
         con.execute("UPDATE sources SET status=CASE WHEN status='analyzed' AND document_id=? THEN 'analyzed' ELSE 'fetched' END,"
-                    "document_id=?,http_status=?,method=?,error=NULL,fetched_at=?,title=COALESCE(title,?) WHERE id=?",
-                    (did, did, code, method, now(), title or None, sid))
+                    "document_id=?,http_status=?,method=?,error=NULL,fetched_at=?,title=COALESCE(title,?),access=? WHERE id=?",
+                    (did, did, code, method, now(), title or None, "downloaded" if is_pdf else "publicly_readable", sid))
         log(con, f"Abgerufen: {url}", uni_id or row["university_id"])
     return {**_row(con, sid), "cached": False, "duplicate": pages is None}
 

@@ -9,7 +9,7 @@ from pathlib import Path
 os.environ["UNIRES_DATA"] = tempfile.mkdtemp(prefix="unires-test-")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from unires import archive, config, db, exam_dates, export, extract, gaps, origins, profiles, store  # noqa: E402
+from unires import archive, config, db, exam_dates, export, extract, gaps, hunt, origins, profiles, store  # noqa: E402
 from unires.fetch import _is_roster, add_source, import_local  # noqa: E402
 from unires.textutil import person_key, quote_in_text, semester_key  # noqa: E402
 from unires.validate import validate  # noqa: E402
@@ -178,7 +178,7 @@ class StoreTests(Base):
         from unires.cli import check_foreign
         self.con.execute("UPDATE universities SET website='https://www.example.org'")
         store.plan(self.con, [self.uni["id"]])
-        ask = lambda urls, why=None, counts=False: check_foreign(self.con, self.uni["id"], NS(urls=urls, why=why, counts=counts))
+        ask = lambda urls, why=None, counts=False: check_foreign(self.con, self.uni["id"], NS(urls=urls, why=why, counts=counts, module=None))
         ask(["https://math.example.org/blatt1.pdf"])
         far = [f"https://uni-fern.de/blatt{i}.pdf" for i in range(3)]
         for urls, why in ((far[:1], None), (far, "Stil der Aufgaben")):
@@ -186,6 +186,69 @@ class StoreTests(Base):
                 ask(urls, why)
         ask(far[:2], "Stil der Aufgaben")
         ask(far, counts=True)
+
+
+class HuntTests(Base):
+    def test_filter_spares_exams(self):
+        day = date(2026, 12, 1)
+        skip = lambda u, t: hunt.skip_reason("https://x.de/" + u, None, t, day)
+        self.assertIn("Verwaltungsdokument", skip("3_Aenderungssatzung_IF.pdf", "spo"))
+        self.assertIn("veraltet", skip("Modulhandbuch_WS2019.pdf", "modulhandbuch"))
+        for u, t in (("Modulhandbuch_SoSe2026.pdf", "modulhandbuch"), ("Klausur_WS08.pdf", "altklausur"), ("Blatt3_2011.pdf", "uebungsblatt"), ("Pruefungsplan_WS26-27.pdf", "pruefungsplan")):
+            self.assertIsNone(skip(u, t), u)
+
+    def test_repeated_search_is_answered_from_cache(self):
+        ask = {"tool_name": "WebSearch", "tool_input": {"query": "Muster Mathe 1 Klausur"}}
+        self.assertIsNone(hunt.hook(self.con, {**ask, "hook_event_name": "PreToolUse"}))
+        hunt.hook(self.con, {**ask, "hook_event_name": "PostToolUse", "tool_response": {"results": ['Links: [{"title":"SS21 Mathe1","url":"https://scribd.com/document/1/x"}]']}})
+        r = hunt.hook(self.con, {"tool_name": "WebSearch", "tool_input": {"query": "klausur mathe 1 MUSTER"}, "hook_event_name": "PreToolUse"})
+        self.assertEqual(r["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("scribd.com/document/1/x", r["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_plan_uses_short_names_and_skips_done_searches(self):
+        self.save(module(), version(responsible=["Anna Muster"], evidence=[{"fields": ["exam_duration_min", "responsible"], "source": URL, "quote": "schriftliche Prüfung 90 Minuten"}]))
+        m = store.find_module(self.con, self.uni["id"], "M1")
+        uni = store.resolve(self.con, self.uni["slug"])
+        first = hunt.plan(self.con, uni, m)["todo"]
+        self.assertEqual(len(first), hunt.budget()["exam"])
+        self.assertIn("Muster Mathe 1", first[0]["query"])
+        hunt.log_search(self.con, first[0]["query"], [], first[0]["allowed_domains"], uni["id"], m["id"])
+        self.assertNotIn(first[0], hunt.plan(self.con, uni, m)["todo"])
+
+    def test_find_without_download_is_kept_and_listed(self):
+        self.save(module())
+        with self.assertRaises(store.UserError):
+            hunt.find(self.con, self.uni, "https://studydrive.net/d/1", module="M1", type="altklausur", access="login_required")
+        hunt.find(self.con, self.uni, "https://studydrive.net/d/1", module="M1", type="altklausur", access="login_required", title="Klausur SS19", note="Anmeldung nötig")
+        hunt.write_sources(self.con, self.uni)
+        text = next((config.BASE / "reports" / "modules").rglob("exam_sources.md")).read_text()
+        self.assertIn("[Klausur SS19](https://studydrive.net/d/1)", text)
+        self.assertIn("Anmeldung nötig", text)
+
+    def test_platform_page_drops_uploader(self):
+        from unires.fetch import platform_text
+        page = "SS21 Mathe2 | PDF\nHochgeladen von\nErika Beispiel\nAls PDF herunterladen\nHerunterladen\n" + "Aufgabe 1 Grenzwerte " * 20 + "\nDas könnte Ihnen auch gefallen\nFremdes"
+        got = platform_text("https://de.scribd.com/document/1/x", page)
+        self.assertIn("Aufgabe 1", got)
+        for bad in ("Erika", "Fremdes"):
+            self.assertNotIn(bad, got)
+
+    def test_auto_review_accepts_only_clear_official_evidence(self):
+        self.con.execute("UPDATE universities SET website='https://www.example.org' WHERE id=?", (self.uni["id"],))
+        far = "https://fremd.net/x.pdf"
+        self.source(far)
+        self.save(module(), version(), topics("indirect"), topics("module_handbook", topic="continuity"), topics("practice_exam", src=far))
+        r = hunt.auto_review(self.con, store.resolve(self.con, self.uni["slug"]))
+        left = " ".join(r["open"])
+        self.assertIn("continuity", left)  # Zitat nennt das Thema nicht
+        self.assertIn("practice_exam", left)
+        self.assertNotIn("exam_duration_min", left)
+
+    def test_fast_mode_has_two_phases(self):
+        store.plan(self.con, [self.uni["id"]])
+        store.plan(self.con, [self.uni["id"]], "fast")
+        self.assertEqual({t["phase"] for t in store.tasks(self.con, [self.uni["id"]])}, {"fast", "exams"})
+        self.assertEqual([r["phase"] for r in store.ready(self.con, [self.uni["id"]])], ["fast"])
 
 
 class ProfileTests(Base):

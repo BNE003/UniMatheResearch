@@ -14,8 +14,9 @@ from .models import KINDS, Payload
 from .textutil import person_key, quote_in_text, semester_key, slugify, title_key
 
 # Reihenfolge: Aufgaben höheren Rangs starten erst, wenn niedrigere fertig sind.
-PHASES = {"overview": 0, "documents": 1, "professors": 1, "materials": 2, "exams": 2, "review": 3}
-PHASE_AGENT = {"overview": "university-researcher", "documents": "document-analyzer", "professors": "professor-researcher",
+PHASES = {"fast": 0, "overview": 0, "documents": 1, "professors": 1, "materials": 2, "exams": 2, "review": 3}
+MODES = {"fast": ("fast", "exams"), "deep": ("overview", "documents", "professors", "materials", "exams", "review")}
+PHASE_AGENT = {"fast": "fast-researcher", "overview": "university-researcher", "documents": "document-analyzer", "professors": "professor-researcher",
                "materials": "material-analyst", "exams": "exam-researcher", "review": "quality-reviewer"}
 SOURCE_TYPES = {
     "modulhandbuch": "documents", "spo": "documents", "studienplan": "documents",
@@ -434,10 +435,13 @@ def override_intensity(con, module_id: int, lecturer_id: int | None, topic: str,
 
 # --- Aufgaben --------------------------------------------------------------
 
-def plan(con, uni_ids: list[int]) -> None:
+def plan(con, uni_ids: list[int], mode: str = "deep") -> None:
+    """fast: ein Durchlauf plus Klausursuche. deep: alle Phasen, nur auf ausdrücklichen Wunsch."""
     with tx(con):
         for u in uni_ids:
-            for ph in PHASES:
+            if mode == "fast":  # noch nicht begonnene Phasen einer früheren Planung entfallen
+                con.execute("DELETE FROM tasks WHERE university_id=? AND status='pending' AND attempts=0 AND phase NOT IN ('fast','exams')", (u,))
+            for ph in MODES[mode]:
                 con.execute("INSERT INTO tasks(university_id,phase,updated_at) VALUES(?,?,?) ON CONFLICT DO NOTHING", (u, ph, now()))
 
 
@@ -471,8 +475,8 @@ def claim(con, uni_id: int, phase: str, by: str) -> dict:
         if t["status"] == "pending" and not any(r["phase"] == phase for r in ready(con, [uni_id])):
             raise UserError("Vorherige Phasen sind noch nicht abgeschlossen")
         until = (datetime.now(timezone.utc) + timedelta(minutes=LEASE_MIN)).isoformat(timespec="seconds")
-        con.execute("UPDATE tasks SET status='running',attempts=attempts+1,claimed_by=?,lease_until=?,updated_at=? WHERE id=?",
-                    (by, until, now(), t["id"]))
+        con.execute("UPDATE tasks SET status='running',attempts=attempts+1,claimed_by=?,lease_until=?,updated_at=?,started_at=? WHERE id=?",
+                    (by, until, now(), now(), t["id"]))
         log(con, f"Phase {phase} begonnen ({by})", uni_id)
     return {"phase": phase, "scope": t["scope"], "lease_until": until, "attempt": t["attempts"] + 1, "previous_note": t["note"]}
 
@@ -488,7 +492,8 @@ def finish(con, uni_id: int, phase: str, status: str, note: str) -> dict:
                 raise UserError("Noch offen:\n- " + "\n- ".join(open_))
         elif t["attempts"] < MAX_ATTEMPTS:
             status = "pending"  # erneuter Versuch, Notiz bleibt erhalten
-        con.execute("UPDATE tasks SET status=?,note=?,claimed_by=NULL,lease_until=NULL,updated_at=? WHERE id=?", (status, note, now(), t["id"]))
+        spent = int((datetime.now(timezone.utc) - datetime.fromisoformat(t["started_at"])).total_seconds()) if t["started_at"] else 0
+        con.execute("UPDATE tasks SET status=?,note=?,claimed_by=NULL,lease_until=NULL,updated_at=?,seconds=COALESCE(seconds,0)+? WHERE id=?", (status, note, now(), spent, t["id"]))
         log(con, f"Phase {phase}: {status}. {note}"[:400], uni_id)
     return {"phase": phase, "status": status}
 
@@ -498,6 +503,11 @@ def _open_work(con, uni_id, phase) -> list[str]:
         n = len(open_evidence(con, uni_id))
         return [f"{n} ungeprüfte Belege (review list)"] if n else []
     types = [t for t, p in SOURCE_TYPES.items() if p == phase]
+    plans = ["pruefungsplan", "hilfsmittel"]
+    if phase == "fast":
+        types = [t for t, p in SOURCE_TYPES.items() if p == "documents"] + plans
+    elif phase == "exams" and con.execute("SELECT 1 FROM tasks WHERE university_id=? AND phase='fast'", (uni_id,)).fetchone():
+        types = [t for t in SOURCE_TYPES if SOURCE_TYPES[t] in ("exams", "materials") and t not in plans]
     if not types:
         return []
     return [f"[{r['status']}] {r['url']}" for r in con.execute(

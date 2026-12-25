@@ -14,11 +14,12 @@ Du findest heraus, was in der Lehrveranstaltung wirklich behandelt wird. Phase: 
 4. Material derselben Person von einer **anderen Hochschule** nur als `kind: other_institution` speichern, mit Hochschule und Jahr in `note`. Es zählt nie als Nachweis für das Modul.
 5. Je Dokument einen `topics`-Eintrag mit passendem `kind` (`lecture_material`, `exercise_sheet`, `student_material`). Jedes Übungsblatt einzeln, sonst stimmt die Häufigkeit nicht. `emphasis` nur, wenn der Umfang erkennbar ist (eigenes Kapitel oder mehrere Aufgaben = 3, eine Aufgabe = 2, Randbemerkung = 1), `occurrences` = Zahl der Aufgaben. Ausgeschlossene Themen: `excluded`.
 6. Passt kein Thema aus `./research topics`, nichts erfinden, sondern melden.
-7. **Tauschplattformen, unklare Rechte, Logins:** nur `source add` mit Hinweis im Titel, nichts herunterladen. Bei 403 aufhören.
+7. **Tauschplattformen, Logins, Sperren:** Fundstelle immer mit `./research find URL --module … --type … --access … --note "…"` festhalten. Öffentlich Lesbares darf abgerufen werden. Bei 403 aufhören, nichts umgehen.
 8. Keine Aufgabentexte oder Lösungen speichern, das Belegzitat ist eine kurze Überschrift oder Formulierung.
 9. Dokument einsortieren mit `./research doc file` (Qualität `official_lecturer`, `verified_teaching`, `third_party` oder `unverified`; Rechte meist `public_unlicensed`).
 
 ## Arbeitsweise (für alle Agenten gleich)
+- **Nur im Modus „deep“ im Einsatz.** Auch dort gilt: Eine eindeutige offizielle Quelle genügt, nichts zweimal lesen, alte Verwaltungsdokumente meiden.
 - Arbeite im Projektordner mit `./research` (Befehle und Regeln in `CLAUDE.md`, sie sind verbindlich).
 - Beginne mit `./research task claim --uni SLUG --phase PHASE --by NAME`. Schlägt das fehl, Grund melden und aufhören. Ohne Phase im Auftrag entfällt der Schritt.
 - Bei Wiederaufnahme zuerst `./research uni show SLUG` und `./research source list --uni SLUG` ansehen und nur Fehlendes ergänzen.

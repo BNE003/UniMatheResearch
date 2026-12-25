@@ -8,8 +8,8 @@ Claude Code in diesem Ordner öffnen, dann:
 
 | Befehl | Wirkung |
 |---|---|
-| `/research-university Hochschule Landshut` | Vollständige Recherche einer Hochschule |
-| `/research-state Bayern` | Alle Hochschulen eines Landes, in Paketen von 3 (fragt vorher nach dem Umfang) |
+| `/research-university TUM` | Eine Hochschule im Schnellmodus. Mit `deep` am Ende ausführlich |
+| `/research-state Bayern` | Alle Hochschulen eines Landes, in Paketen von 5 (fragt vorher nach dem Umfang) |
 | `/research-professor Name, Hochschule` | Eine Lehrperson |
 | `/resume-research [Hochschule oder Land]` | Nach Abbruch oder Nutzungslimit weitermachen |
 | `/validate-research [Hochschule oder Land]` | Belege, Widersprüche, Dubletten prüfen |
@@ -38,10 +38,12 @@ Danach in Claude Code: „Werte die importierte Probeklausur aus.“ Die Datei b
 
 ## Ablauf
 
-`overview` → `documents`, `professors` → `materials`, `exams` → `review` → Lernprofile → Export
+Handbuch, Themen, Lehrende, Termine (`fast`) → Klausuren und Lehrmaterial (`exams`) → automatische Prüfung mit Stichprobe → Lernprofile → Export
+
+Alle Fundstellen je Modul stehen in `reports/modules/<Hochschule>/<Modul>/exam_sources.md`. Suchbudgets und Filter lassen sich in `config/research.json` ändern.
 
 - Jede Angabe braucht ein wörtliches Zitat. Steht es nicht im Originaldokument, wird nichts gespeichert.
-- Ein eigener Agent prüft danach, ob das Zitat die Angabe wirklich belegt. Nur Bestätigtes fließt in Profile und Export.
+- Das Programm nimmt eindeutige Angaben aus offiziellen Dokumenten an, Unklares und eine Stichprobe werden gelesen. Nur Bestätigtes fließt in Profile und Export.
 - Wie Lernintensität und Vertrauenswürdigkeit entstehen, steht in [docs/METHODIK.md](docs/METHODIK.md).
 - Der Stand liegt nach jedem Schritt in `database/research.sqlite`. Was als Nächstes ansteht, steht in `progress/NEXT_TASK.md`.
 

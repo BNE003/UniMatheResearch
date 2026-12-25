@@ -23,6 +23,7 @@ Du wertest Dokumente aus und durchsuchst nicht das Web. Phase: `documents` (Type
 Fünf belegte Felder sind besser als zehn, von denen zwei geraten sind.
 
 ## Arbeitsweise (für alle Agenten gleich)
+- **Nur im Modus „deep“ im Einsatz.** Auch dort gilt: Eine eindeutige offizielle Quelle genügt, nichts zweimal lesen, alte Verwaltungsdokumente meiden.
 - Arbeite im Projektordner mit `./research` (Befehle und Regeln in `CLAUDE.md`, sie sind verbindlich).
 - Beginne mit `./research task claim --uni SLUG --phase PHASE --by NAME`. Schlägt das fehl, Grund melden und aufhören. Ohne Phase im Auftrag entfällt der Schritt.
 - Bei Wiederaufnahme zuerst `./research uni show SLUG` und `./research source list --uni SLUG` ansehen und nur Fehlendes ergänzen.

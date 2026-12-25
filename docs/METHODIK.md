@@ -76,6 +76,9 @@ App-Themen, die ein Unterthema nur in Übungen berühren, kommen höchstens einm
 ## Rollen im Export
 Jede Rolle trägt das letzte belegte Semester. `examiner`, `second_examiner`, `lecturer` und `tutor` (Praktikumsleitung) stammen aus Prüfungs- und Stundenplänen. `responsible` und `handbook_lecturer` stehen nur im Modulhandbuch: Wer dort als Dozent genannt ist, hat in diesem Semester nicht nachweislich gelesen.
 
+## Prüfung
+„Bestätigt“ heißt entweder von Hand geprüft oder automatisch angenommen (`review auto`, steht in `review_note`). Automatisch nur, wenn die Quelle auf der Domain der Hochschule liegt, das Zitat im Dokument steht und Zahl oder Themenbegriff im Zitat vorkommen. Klausuren, Klausurtermine mit Auffälligkeiten und Funde auf fremden Seiten werden immer gelesen. Dazu kommt eine Stichprobe von 8 %.
+
 ## Eignung für den App-Export
 - **noch nicht geeignet:** kein Profil, kein ausdrücklich belegtes Thema oder ungeprüfte Belege.
 - **eingeschränkt geeignet:** mehr abgeleitete als ausdrücklich belegte Themen, offener Widerspruch, oder UniMathe erklärt weniger als die Hälfte der belegten Themen.

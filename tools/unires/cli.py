@@ -115,7 +115,7 @@ def check_foreign(con, uid: int, a) -> None:
     planned = con.execute("SELECT 1 FROM tasks WHERE university_id=?", (uid,)).fetchone()
     known = [r[0] for r in con.execute(f"SELECT url FROM sources WHERE document_id IS NOT NULL AND type IN ({','.join('?' * len(TEACHING))})", TEACHING)]
     new = [u for u in a.urls if u not in known and (host(u) != own or not planned)]
-    if not new or a.counts:
+    if not new or a.counts or a.module:
         return
     if not a.why:
         raise UserError("Material fremder Herkunft. Zählt es nachweislich zu diesem Modul: --counts. Sonst nicht laden, nur 'source add'. Für einzelne Beispiele --why 'offene Frage'")
@@ -124,20 +124,70 @@ def check_foreign(con, uid: int, a) -> None:
             raise UserError(f"Höchstens 2 Beispiele je fremder Quelle ({h}). Weitere nur als Fundstelle mit 'source add'")
 
 
+def cmd_search(con, a):
+    from . import hunt, store
+    if a.action == "hook":  # von .claude/settings.json aufgerufen
+        r = hunt.hook(con, json.load(sys.stdin))
+        return out(r) if r else None
+    u = store.resolve(con, a.uni or "")
+    m = store.find_module(con, u["id"], a.module) if a.module else None
+    if a.action == "plan":
+        out(hunt.plan(con, u, m, a.mode))
+    elif a.action == "github":
+        for x in hunt.github(con, u, a.query):
+            out(f"{x['title']} | {x['url']}")
+    elif a.action == "log":
+        out({"id": hunt.log_search(con, a.query, [], a.domains or [], u["id"], m and m["id"])})
+    else:
+        for r in con.execute("SELECT * FROM searches WHERE university_id=? AND (? IS NULL OR module_id=?) ORDER BY at", (u["id"], m and m["id"], m and m["id"])):
+            res = json.loads(r["results"])
+            out(f"{r['at'][:10]} {r['query']} {r['domains'] if r['domains'] != '[]' else ''} -> {len(res)} Treffer")
+            for x in res if a.full else []:
+                out(f"    {x['title']} | {x['url']}")
+
+
+def cmd_find(con, a):
+    from . import hunt, store
+    u = store.resolve(con, a.uni)
+    out(hunt.find(con, u, a.url, module=a.module, type=a.type, title=a.title, lecturer=a.lecturer, semester=a.semester, access=a.access, note=a.note))
+
+
+def cmd_prune(con, a):
+    from . import hunt
+    for u in scope(con, a):
+        out({"university": u["slug"], "excluded": hunt.prune(con, u["id"])})
+
+
+def cmd_stats(con, a):
+    from . import hunt
+    out(hunt.stats(con))
+
+
 def cmd_fetch(con, a):
-    from . import store
-    from .fetch import FetchError, fetch
+    from . import hunt, store
+    from .fetch import FetchError, add_source, fetch
     uid = store.resolve(con, a.uni)["id"] if a.uni else None
     bad = 0
     if uid and a.type in TEACHING:
         check_foreign(con, uid, a)
     for url in a.urls:
+        why = None if a.why or a.refresh else hunt.skip_reason(url, None, a.type)
+        if why:
+            with tx(con):
+                sid = add_source(con, url, uid, a.type)
+                con.execute("UPDATE sources SET status=CASE WHEN document_id IS NULL THEN 'skipped' ELSE status END,excluded=? WHERE id=?", (why, sid))
+            out({"url": url, "status": "skipped", "reason": why + ". Nur bei klarem Nutzen: --why 'Grund'"})
+            continue
         try:
             r = fetch(con, url, uid, a.type, a.render, a.refresh, a.ocr)
             out({k: r.get(k) for k in ("id", "url", "title", "status", "method", "pages", "ocr_pages", "cached", "duplicate")})
         except FetchError as e:
             bad += 1
             out({"url": url, "status": "failed", "error": str(e)})
+    if a.module and uid:
+        for url in a.urls:
+            if con.execute("SELECT 1 FROM sources WHERE url=? AND document_id IS NOT NULL", (url,)).fetchone():
+                hunt.find(con, store.resolve(con, a.uni), url, module=a.module, type=a.type, lecturer=a.lecturer, semester=a.semester, access=None, note="")
     if bad == len(a.urls):
         sys.exit(1)
 
@@ -179,6 +229,11 @@ def cmd_text(con, a):
             out(tables(config.DOCUMENTS / src["path"], p))
         if len(todo) > 10:
             out(f"[weiter mit --pages {todo[10]}-]")
+        return
+    if a.math:
+        from .hunt import math_pages
+        for page, head, ids in math_pages(src["text_path"]):
+            out(f"S. {page}: {head} | {', '.join(ids)}")
         return
     want, used = _pageset(a.pages) if a.pages else None, 0
     for p in load_text(src["text_path"]):
@@ -229,11 +284,12 @@ def cmd_task(con, a):
     from . import store
     unis = scope(con, a)
     ids = [u["id"] for u in unis]
-    single = ("claim", "done", "fail", "reopen")
+    single = ("claim", "done", "fail", "reopen", "usage")
     if a.action in single and not (a.uni and a.phase):
         raise store.UserError("--uni und --phase angeben")
     if a.action == "plan":
-        store.plan(con, ids)
+        from .hunt import settings
+        store.plan(con, ids, a.mode or settings()["mode"])
         out(store.ready(con, ids))
     elif a.action == "status":
         for t in store.tasks(con, ids):
@@ -246,6 +302,10 @@ def cmd_task(con, a):
         if not a.note:
             raise store.UserError("--note fehlt: kurz festhalten, was gefunden wurde und was fehlt")
         out(store.finish(con, ids[0], a.phase, "done" if a.action == "done" else "failed", a.note))
+    elif a.action == "usage":
+        with tx(con):
+            con.execute("UPDATE tasks SET tokens=COALESCE(tokens,0)+? WHERE university_id=? AND phase=?", (a.tokens or 0, ids[0], a.phase))
+        out("ok")
     elif a.action == "reopen":
         store.reopen(con, ids[0], a.phase, a.scope)
         out("ok")
@@ -266,7 +326,11 @@ def cmd_validate(con, a):
 
 def cmd_review(con, a):
     from . import store
-    if a.action == "list":
+    if a.action == "auto":
+        from .hunt import auto_review
+        for u in scope(con, a):
+            out(auto_review(con, u))
+    elif a.action == "list":
         for u in scope(con, a):
             todo = [e for e in store.open_evidence(con, u["id"]) if not a.grep or re.search(a.grep, e["label"] + " " + e["url"], re.I)]
             if len(todo) > a.limit:
@@ -338,7 +402,8 @@ def cmd_profiles(con, a):
     for u in scope(con, a):
         out({"university": u["slug"], "profiles": build(con, u["id"])})
     from .gaps import refresh
-    out({"gaps": refresh(con)})
+    from .hunt import write_sources
+    out({"gaps": refresh(con), "examSources": sum(write_sources(con, u) for u in scope(con, a))})
 
 
 def cmd_report(con, a):
@@ -486,15 +551,22 @@ def main() -> None:
         o("--type", choices=list(SOURCE_TYPES)), o("--title"), o("--status"), o("--note"))
     add("fetch", cmd_fetch, o("urls", nargs="+"), o("--uni"), o("--type", choices=list(SOURCE_TYPES)),
         o("--render", action="store_true"), o("--refresh", action="store_true"), o("--ocr", action="store_true"),
-        o("--counts", action="store_true", help="Lehrmaterial auf fremder Domain gehört nachweislich zu diesem Modul"), o("--why", help="Grund für ein einzelnes fremdes Beispiel"), scoped=False)
+        o("--counts", action="store_true", help="Lehrmaterial auf fremder Domain gehört nachweislich zu diesem Modul"), o("--why", help="Grund für ein einzelnes fremdes Beispiel oder eine sonst gefilterte Quelle"),
+        o("--module"), o("--lecturer"), o("--semester"), scoped=False)
     add("text", cmd_text, o("ref"), o("--pages"), o("--grep"), o("--context", type=int, default=2),
-        o("--tables", action="store_true"), o("--full", action="store_true", help="auch Navigation und Fußzeile"), o("--max-chars", type=int, default=20000), scoped=False)
+        o("--tables", action="store_true"), o("--math", action="store_true", help="nur Seiten mit Mathematikmodulen und erkannte Themen-IDs"), o("--full", action="store_true", help="auch Navigation und Fußzeile"), o("--max-chars", type=int, default=20000), scoped=False)
+    from .hunt import ACCESS
+    add("search", cmd_search, o("action", choices=["plan", "list", "github", "log", "hook"]), o("query", nargs="?"), o("--module"), o("--mode", choices=["fast", "deep"]), o("--domains", nargs="*"), o("--full", action="store_true"))
+    add("find", cmd_find, o("url"), o("--module"), o("--type", choices=list(SOURCE_TYPES), required=True), o("--title"), o("--lecturer"), o("--semester"),
+        o("--access", choices=list(ACCESS), default="metadata_only"), o("--note", help="Grund oder ohne Anmeldung sichtbare Angaben"))
+    add("prune", cmd_prune)
+    add("stats", cmd_stats, scoped=False)
     add("links", cmd_links, o("ref"), o("--grep"), scoped=False)
     add("save", cmd_save, o("file"), scoped=False)
-    add("task", cmd_task, o("action", choices=["plan", "status", "next", "claim", "done", "fail", "reopen", "resume"]),
+    add("task", cmd_task, o("action", choices=["plan", "status", "next", "claim", "done", "fail", "reopen", "resume", "usage"]), o("--mode", choices=["fast", "deep"]), o("--tokens", type=int),
         o("--phase", choices=list(PHASES)), o("--by", default="agent"), o("--note"), o("--scope", help="konkreter Auftrag für die Phase"), o("--limit", type=int, default=5), o("--force", action="store_true"))
     add("validate", cmd_validate)
-    add("review", cmd_review, o("action", choices=["list", "verified", "rejected"]), o("--ids"), o("--note"), o("--grep"), o("--limit", type=int, default=60))
+    add("review", cmd_review, o("action", choices=["auto", "list", "verified", "rejected"]), o("--ids"), o("--note"), o("--grep"), o("--limit", type=int, default=60))
     add("topics", cmd_topics, o("query", nargs="?"), scoped=False)
     add("doc", cmd_doc, o("action", choices=["file", "import", "list"]), o("ref", nargs="?"), o("--type", choices=list(SOURCE_TYPES)), o("--module"), o("--lecturer"),
         o("--program"), o("--semester"), o("--title"), o("--published"), o("--license"), o("--note"), o("--all", action="store_true"),

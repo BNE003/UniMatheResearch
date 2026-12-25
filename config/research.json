@@ -1,0 +1,14 @@
+{
+ "mode": "fast",
+ "modes": {
+  "fast": {"uni": 5, "info": 3, "exam": 5, "followup": 3, "stopAfterEmpty": 3, "samplePercent": 8},
+  "deep": {"uni": 8, "info": 5, "exam": 20, "followup": 10, "stopAfterEmpty": 5, "samplePercent": 10}
+ },
+ "batchSize": 5,
+ "maxAgents": 4,
+ "retryDays": {"found": 180, "empty": 60},
+ "refreshDays": {"website": 365, "modulhandbuch": 180, "pruefungsplan": 7},
+ "adminMaxAgeYears": 2,
+ "platforms": ["scribd.com", "studocu.com", "studydrive.net", "studysmarter.de", "github.com", "gitlab.com", "docplayer.org"],
+ "skipDocuments": ["(ä|ae)nderungssatzung(?!.*konsolidiert)", "akkreditier", "accreditation", "stundenplan(?!.*(lehrende|dozent))", "vorlesungsplan", "raumplan", "amtsblatt", "immatrikulation", "zulassungs", "geb(ü|ue)hren", "rahmenpr(ü|ue)fungsordnung", "hausordnung", "gleichstellung", "praktikumsordnung", "praktikumsrichtlinie", "qualit(ä|ae)tsmanagement"]
+}
