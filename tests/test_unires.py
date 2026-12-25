@@ -615,5 +615,18 @@ class TaskTests(Base):
         self.assertEqual({t["phase"] for t in store.ready(self.con, [uid])}, {"materials", "exams"})
 
 
+class FormatTests(unittest.TestCase):
+    def test_faculty_subdomain_is_official(self):
+        from unires.exam_dates import _own_site
+        self.assertTrue(_own_site("https://www.maschinenbau.uni-hannover.de/plan.pdf", "https://www.uni-hannover.de"))
+        self.assertFalse(_own_site("https://uni-hannover.de.example.com/plan.pdf", "https://www.uni-hannover.de"))
+        self.assertFalse(_own_site("https://example.com/plan.pdf", None))
+
+    def test_numbered_task_heading(self):
+        from unires.papers import _heading, tasks
+        text = _heading("1. Aufgabe (Komplexe Zahlen)        (3 Punkte)\nBestimmen Sie den Betrag der komplexen Zahl.\n2 . Aufgabe 9 Punkte\nBerechnen Sie die Determinante.")
+        self.assertEqual([(t["number"], t["points"]) for t in tasks([{"page": 1, "text": text}])], [("1", 3.0), ("2", 9.0)])
+
+
 if __name__ == "__main__":
     unittest.main()

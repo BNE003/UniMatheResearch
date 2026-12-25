@@ -378,7 +378,7 @@ def _change(con, eid, field, old, new, sid, note=None):
 def ingest(con, uni: dict, src: dict, semester: str, listings: list[dict], stand: str | None, complete: bool = True, faculty: str | None = None) -> dict:
     """Übernimmt gelesene Zeilen. complete: der Plan ist vollständig, verschwundene Prüfungen fallen auf."""
     uid, sid, res = uni["id"], src["id"], {"new": 0, "unchanged": 0, "changed": 0, "merged": 0, "conflicting": 0, "missing": 0}
-    official = (src.get("quality") or "").startswith("official") or urlsplit(src["url"]).netloc.removeprefix("www.") == urlsplit(uni["website"] or "").netloc.removeprefix("www.")
+    official = (src.get("quality") or "").startswith("official") or _own_site(src["url"], uni["website"])
     with tx(con):
         events = _events(con, uid, semester)
         by, used, target = {e["id"]: e for e in events}, set(), {}
@@ -474,6 +474,12 @@ def correct(con, eid: int, field: str, value, reason: str) -> None:
         e = rows(con, "SELECT * FROM exam_dates WHERE id=?", (eid,))[0]
         con.execute("UPDATE exam_dates SET end_time=?,changed_at=?,review='verified',review_note='Manuell geprüft' WHERE id=?", (_end(e["start_time"], e["duration_min"]), now(), eid))
         _rate(con, eid)
+
+
+def _own_site(url: str, website: str | None) -> bool:
+    """Gleiche Domain wie die Hochschule, auch auf Unterseiten der Fakultäten („maschinenbau.uni-hannover.de“)."""
+    own, host = ".".join((urlsplit(website or "").hostname or "").split(".")[-2:]), urlsplit(url).hostname or ""
+    return bool(own) and (host == own or host.endswith("." + own))
 
 
 def _rate(con, eid: int, official: bool | None = None) -> None:
