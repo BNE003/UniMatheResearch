@@ -627,6 +627,19 @@ class FormatTests(unittest.TestCase):
         text = _heading("1. Aufgabe (Komplexe Zahlen)        (3 Punkte)\nBestimmen Sie den Betrag der komplexen Zahl.\n2 . Aufgabe 9 Punkte\nBerechnen Sie die Determinante.")
         self.assertEqual([(t["number"], t["points"]) for t in tasks([{"page": 1, "text": text}])], [("1", 3.0), ("2", 9.0)])
 
+    def test_points_only_heading_with_decimals_and_choice(self):
+        from unires.papers import _heading, tasks
+        text = _heading("4. (9.5 Punkte)\na) Lösen Sie mit der Laplace-Transformation das Anfangswertproblem.\n"
+                        "b) Bei dieser Ankreuzaufgabe ist zu entscheiden: Jede stetige Funktion ist differenzierbar, die Fourier-Reihe existiert.\n")
+        t = tasks([{"page": 1, "text": text}])[0]
+        self.assertEqual((t["number"], t["points"], t["topics"][0]["topic"]), ("4", 9.5, "laplace_transform"))
+
+    def test_points_below_need_every_task(self):
+        from unires.papers import _points_below
+        page = lambda s: [{"page": 1, "text": s}]
+        self.assertIn("Aufgabe 2 (12 Punkte)", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n (12 Punkte)\n"))[0]["text"])
+        self.assertNotIn("Aufgabe 1 (8", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n"))[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

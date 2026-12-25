@@ -9,7 +9,7 @@ from . import config
 from .db import tx
 
 MONTHS = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
-TASK = re.compile(r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b(?![ \t]+\d{1,2}[ \t]+\d)[ \t:.]*(?:\(?[ \t]*(?:ca\. ?)?(\d{1,3}(?:[ \t]*\+[ \t]*\d{1,2})*)(?:[.,]\d)?[ \t]*(?:Punkte?|P\b|Pkt)|[^\n]{0,70}?\(?\b(\d{1,3})[ \t]*(?:Punkte?|Pkt)\b)")
+TASK = re.compile(r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})\b(?![ \t]+\d{1,2}[ \t]+\d)[ \t:.]*(?:\(?[ \t]*(?:ca\. ?)?(\d{1,3}(?:[.,]\d)?(?:[ \t]*\+[ \t]*\d{1,2})*)[ \t]*(?:Punkte?|P\b|Pkt)|[^\n]{0,70}?\(?(?<![\d.,])(\d{1,3}(?:[.,]\d)?)[ \t]*(?:Punkte?|Pkt)\b)")
 
 
 @lru_cache(maxsize=1)
@@ -26,9 +26,31 @@ def _semester(day: int, month: int, year: int) -> str:
     return f"WiSe {year}/{(year + 1) % 100:02d}" if month >= 10 else f"SoSe {year}"
 
 
+SEVERAL = {"optimization_1d": "multivariable_extrema", "derivative_rules": "partial_derivative", "definite_integral": "double_triple_integrals"}
+SPECIAL = {"laplace_transform", "ode_systems", "pde", "fourier_series"}  # wichtiger als die allgemeinen Begriffe zu Differentialgleichungen
+SEVERAL_LABEL = {"multivariable_extrema": "Extremstellen mehrerer Veränderlicher", "partial_derivative": "Funktionen mehrerer Veränderlicher ableiten", "double_triple_integrals": "Über ebene Bereiche integrieren"}
+
+
 def _heading(text: str) -> str:
     """„1. Aufgabe (Komplexe Zahlen)      (3 Punkte)“ in die Form „Aufgabe 1 (Komplexe Zahlen) (3 Punkte)“ bringen."""
+    text = re.sub(r"(?m)^[ \t]*(\d{1,2})\.[ \t]*(\(\d{1,2}(?:[.,]\d)? Punkte?\))", r"Aufgabe \1 \2", text)  # „1. (9.5 Punkte)“ (Kassel)
     return re.sub(r"(?m)^[ \t]*(\d{1,2}) ?\.[ \t]*Aufgabe\b[ \t:]*([^\n]*)", lambda m: f"Aufgabe {m[1]} " + re.sub(r"[ \t]{2,}", " ", m[2]), text)
+
+
+def _points_below(pages: list[dict]) -> list[dict]:
+    """Stehen die Punkte erst am Ende der Aufgabe („(8 Punkte)“ allein in der Zeile), kommen sie in die Überschrift."""
+    head = r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})[ \t:.]*$"
+    if any(TASK.search(p["text"]) for p in pages) or not any(re.search(head, p["text"]) for p in pages):
+        return pages
+    whole = "\f".join(p["text"] for p in pages)
+    marks = list(re.finditer(head, whole))
+    for i, m in reversed(list(enumerate(marks))):
+        body = whole[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(whole)]
+        pts = re.findall(r"(?m)^[ \t]*\((\d{1,3}) Punkte\)[ \t]*$", body)
+        if len(pts) != 1:
+            return pages  # ohne Punkte zu jeder Aufgabe wäre die Auswertung lückenhaft
+        whole = f"{whole[:m.start()]}Aufgabe {m[1]} ({pts[0]} Punkte){whole[m.end():]}"
+    return [p | {"text": x} for p, x in zip(pages, whole.split("\f"))]
 
 
 def tasks(pages: list[dict]) -> list[dict]:
@@ -46,23 +68,35 @@ def tasks(pages: list[dict]) -> list[dict]:
         text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"-\n\s*(?=[a-zäöü])", "", whole[a:b])))
         ask = re.split(r"\b(?:Muster)?[Ll]ösung(?:svorschlag|shinweise?)?\s?:", text)[0]  # bei Musterlösungen zählt die Aufgabe, nicht der Rechenweg
         text = ask if len(ask) > 60 else text
-        hits = {}
+        # Aussagen zum Ankreuzen streifen viele Themen: Sie zählen, bestimmen aber nicht das Hauptthema.
+        core = re.sub(r"Bei dieser Ankreuzaufgabe.*?(?=\s[a-h]\)\s|$)", " ", text)
+        hits, special = {}, set()
         for rx, topic, label in vocab:
             if n := sum(1 for _ in rx.finditer(text)):
+                if core != text and (c := sum(1 for _ in rx.finditer(core))):
+                    n += 3 * c
+                if topic in SPECIAL and rx.search(core):
+                    special.add(topic)
                 h = hits.setdefault(topic, [0, [], rx.search(text)[0].strip()])
                 h[0] += n
                 h[1].append(label)
+        if re.search(r"\bR ?[23n] ?→|∈ ?R ?2\b", text):  # Funktionen mehrerer Veränderlicher
+            for one, several in SEVERAL.items():
+                if one in hits:
+                    h = hits.pop(one)
+                    old = hits.setdefault(several, [0, [], h[2]])
+                    old[0], old[1] = old[0] + h[0], old[1] + [SEVERAL_LABEL[several]]
         n = m[1]
         if n in out:
             continue
         # Werkzeug und Rechengrundlage sind Nebenthemen, wenn die Aufgabe etwas Spezielleres prüft.
-        side = {"math_software", "function_properties", "matrix_operations"}
+        side = {"math_software", "function_properties", "matrix_operations", "ode_basics", "ode_linear_first"} | ({"ode_linear_higher", "continuity"} if special else set())
         order = sorted(hits, key=lambda t: (t in side and len(hits) > 1, -hits[t][0]))
         if "least_squares" in hits:  # „Fehlerquadrate … minimal“ ist keine Extremwertaufgabe
             hits.pop("optimization_1d", None)
             order = [k for k in order if k != "optimization_1d"]
         words = {t: h[2] for t, h in hits.items()}
-        out[n] = {"words": words, "number": n, "points": float(sum(int(x) for x in (m[2] or m[3]).split("+"))), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
+        out[n] = {"words": words, "number": n, "points": sum(float(x.replace(",", ".")) for x in (m[2] or m[3]).split("+")), "page": page, "topics": [{"topic": t, "role": "main" if k == 0 or (t not in side and hits[t][0] >= max(2, hits[order[0]][0] * .5)) else "secondary"} for k, t in enumerate(order)][:6],
                   "description": "; ".join(dict.fromkeys(lb for t in order[:6] for lb in hits[t][1]))[:290],
                   "task_types": [k for k, on in (("calculation", True), ("proof", bool(proof.search(text))), ("multiple_choice", bool(choice.search(text)))) if on]}
     return list(out.values())
@@ -70,7 +104,7 @@ def tasks(pages: list[dict]) -> list[dict]:
 
 def read(text_path: str) -> dict:
     from .extract import load_text
-    pages = [p | {"text": _heading(p["text"])} for p in load_text(text_path)]
+    pages = _points_below([p | {"text": _heading(p["text"])} for p in load_text(text_path)])
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}) (20\d\d)", head)
@@ -81,7 +115,7 @@ def read(text_path: str) -> dict:
         term = f"WiSe {s[2]}/{s[3]}" if s[1] == "Winter" else f"SoSe {s[2]}"
     return {"semester": term, "date": d and d[0],
             "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
-            "points": line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
+            "points": line(r"Gesamtpunktzahl:[ \t]+(\d+)") or line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
 def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False) -> str:
