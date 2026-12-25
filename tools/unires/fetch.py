@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -114,6 +114,8 @@ def add_source(con, url, uni_id=None, type_=None, title=None) -> int:
         return r["id"]
     if not re.fullmatch(r"https?://[^\s/]+\S*", url):
         raise FetchError(f"Keine gültige einzelne URL: {url[:120]!r}")
+    if (plain := unquote(url)) != url and con.execute("SELECT 1 FROM sources WHERE url=?", (plain,)).fetchone():
+        url = plain  # dieselbe Adresse steht schon unkodiert in der Liste
     con.execute(
         "INSERT INTO sources(url,university_id,type,title,created_at) VALUES(?,?,?,?,?) "
         "ON CONFLICT(url) DO UPDATE SET university_id=COALESCE(sources.university_id,excluded.university_id),"

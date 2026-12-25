@@ -655,6 +655,54 @@ class FormatTests(unittest.TestCase):
         got = _people([(1, "Modulverantwortliche(r)"), (1, "C. Bach, A. Jahn"), (1, "Weitere Lehrende")], r"(modul)?verantwort(ung|liche?\S*)")
         self.assertEqual([x[1] for x in got[1]], ["C. Bach", "A. Jahn"])
 
+    def test_names_with_comma_and_title(self):
+        from unires.harvest import _people
+        got = _people([(1, "Modulverantwortliche(r)     Sprengel, Frauke, Prof. Dr."), (1, "Weitere Lehrende")], r"(modul)?verantwort(ung|liche?\S*)")
+        self.assertEqual([x[1] for x in got[1]], ["Frauke Sprengel"])
+
+    def test_organizer_blocks(self):
+        from unires.exam_dates import organizer_rows
+        block = "15.02.2027\n08:00 - 09:30\nMathematik 1\nKlausur\nLehrende:\nMuster, A.\n{}\nRaum 1\n"
+        got = organizer_rows([{"page": 1, "text": block.format("ELI.1") + block.format("ME.2") + "16.02.2027\n08:00 - 09:30\nMathematik 2\nVorlesung\nMuster, A.\n"}], "confirmed")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"], r["examiners"], r["programs"]) for r in got],
+                         [("Mathematik 1", "2027-02-15", "08:00", 90, ["Muster"], ["ELI", "ME"])])
+
+    def test_organizer_pages_are_separate_series(self):
+        from unires.exam_dates import _series
+        url = "https://www.thm.de/organizer/fb-a/klausurtermine.html"
+        self.assertNotEqual(_series(url), _series(url + "?start=50"))
+        self.assertNotEqual(_series(url), _series(url.replace("fb-a", "fb-b")))
+
+    def test_same_exam_of_many_programs_is_one(self):
+        from unires.exam_dates import _by_curriculum
+        row = lambda t, who: {"title": t, "date": "2027-01-21", "start_time": "10:30", "examiners": who, "quote": t, "agrees": True, "code": None, "programs": []}
+        got = _by_curriculum([row("Mathematik 1 MAB-101", ["Muster", "Anna"]), row("Mathematik 1 KTD-101", ["Beispiel", "Udo"])])
+        self.assertEqual([(r["title"], r["code"], r["programs"], r["examiners"]) for r in got], [("Mathematik 1", "MAB-101, KTD-101", ["KTD", "MAB"], ["Anna Muster", "Udo Beispiel"])])
+
+
+class SourceSpellingTests(Base):
+    def test_encoded_and_plain_address_are_one_source(self):
+        plain = "https://example.org/Übungsblatt01.pdf"
+        a = store.add_source(self.con, plain, self.uni["id"])
+        self.assertEqual(store.add_source(self.con, "https://example.org/%C3%9Cbungsblatt01.pdf", self.uni["id"]), a)
+        self.assertEqual(store._source(self.con, "https://example.org/%C3%9Cbungsblatt01.pdf")["id"], a)
+
+
+class LogoTests(unittest.TestCase):
+    def test_export_copies_files_with_license(self):
+        import tempfile
+        from unittest import mock
+        from unires import config, export
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(config, "CATALOG", Path(d)):
+            src = Path(d) / "logos"
+            src.mkdir()
+            (src / "a.png").write_bytes(b"x")
+            rec = {"png": "a.png", "license": "CC BY-SA 4.0", "licenseUrl": None, "author": "Muster", "attributionRequired": True, "source": "https://example.org"}
+            (src / "logos.json").write_text(json.dumps({"a": rec, "b": rec | {"png": "fehlt.png"}}), encoding="utf-8")
+            got = export.export_logos(Path(d) / "out")
+            self.assertEqual((list(got), got["a"]["png"], got["a"]["attributionRequired"]), (["a"], "logos/a.png", True))
+            self.assertTrue((Path(d) / "out/logos/a.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

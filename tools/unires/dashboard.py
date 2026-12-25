@@ -17,6 +17,13 @@ TOKEN = secrets.token_urlsafe(24)  # verhindert Änderungen durch fremde Webseit
 MAX_BODY = 20_000
 
 
+def logos(con) -> dict:
+    """Hochschulname -> Kennung des Logos. Bilder liegen nur lokal in catalog/logos."""
+    f = config.CATALOG / "logos" / "logos.json"
+    known = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    return {r["name"]: r["slug"] for r in rows(con, "SELECT name,slug FROM universities") if r["slug"] in known}
+
+
 def overview(con) -> dict:
     n = lambda q: con.execute(q).fetchone()[0]
     unis = rows(con, "SELECT id,slug,name,short_name,state,city FROM universities ORDER BY name")
@@ -120,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         def go(con):
             if u.path == "/":
                 self._send(200, PAGE, "text/html; charset=utf-8",
-                           "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                           "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             elif u.path == "/api/overview":
                 self._json(overview(con))
             elif u.path == "/api/module":
@@ -129,6 +136,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(content(con))
             elif u.path == "/api/dates":
                 self._json(dates(con))
+            elif u.path == "/api/logos":
+                self._json(logos(con))
+            elif u.path == "/logo":
+                p = config.CATALOG / "logos" / f"{q['u'][0]}.png"
+                if q["u"][0] in logos(con).values() and p.exists():
+                    self._send(200, p.read_bytes(), "image/png")
+                else:
+                    self._json({"error": "kein Logo"}, 404)
             elif u.path == "/doc":
                 self._document(con, int(q["id"][0]))
             else:

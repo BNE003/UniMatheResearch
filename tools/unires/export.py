@@ -1,6 +1,7 @@
 """Kompakter Offline-Export für die App: export/unimathe/index.json und je Hochschule eine Datei."""
 import hashlib
 import json
+import shutil
 from datetime import date
 from pathlib import Path
 
@@ -92,8 +93,25 @@ def export_dates(con, out: Path, today: date | None = None) -> dict:
     return {"file": f.name, "schemaVersion": DATES_SCHEMA, "dataVersion": old["dataVersion"], "exams": len(items)}
 
 
+def export_logos(out: Path) -> dict:
+    """Logos samt Lizenzangabe in den Export kopieren. Bei CC-Lizenzen muss die App Urheber und Lizenz nennen, Markenrechte gelten immer."""
+    src = config.CATALOG / "logos"
+    known = json.loads((src / "logos.json").read_text(encoding="utf-8")) if (src / "logos.json").exists() else {}
+    docs = {}
+    for slug, x in sorted(known.items()):
+        files = {k: f"logos/{x[k]}" for k in ("png", "svg") if x.get(k) and (src / x[k]).exists()}
+        if not files:
+            continue
+        (out / "logos").mkdir(parents=True, exist_ok=True)
+        for f in files.values():
+            shutil.copyfile(src / Path(f).name, out / f)
+        docs[slug] = {**files, "license": x["license"], "licenseUrl": x["licenseUrl"], "author": x["author"], "attributionRequired": x["attributionRequired"], "source": x["source"]}
+    return docs
+
+
 def export(con, unis: list[dict], out: Path) -> dict:
     (out / "universities").mkdir(parents=True, exist_ok=True)
+    logos = export_logos(out)
     index, skipped = [], []
     for u in unis:
         used, modules, doc_l = set(), [], []
@@ -143,7 +161,7 @@ def export(con, unis: list[dict], out: Path) -> dict:
                "lecturers": doc_l, "modules": modules, "sources": _sources(con, used)}
         _write(out / "universities" / f"{u['slug']}.json", doc)
         index.append({"id": u["slug"], "name": u["name"], "shortName": u["short_name"], "aliases": json.loads(u["aliases"]), "state": u["state"], "city": u["city"],
-                      "file": f"universities/{u['slug']}.json", "modules": len(modules)})
+                      "file": f"universities/{u['slug']}.json", "logo": logos.get(u["slug"]), "modules": len(modules)})
     app = json.loads((config.CATALOG / "unimathe_topics.json").read_text(encoding="utf-8"))
     _write(out / "index.json", {
         "schemaVersion": SCHEMA_VERSION, "generatedAt": now(), "appContentCommit": app["source"]["commit"],

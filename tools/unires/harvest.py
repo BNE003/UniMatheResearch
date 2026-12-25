@@ -18,8 +18,8 @@ TITLE = re.compile(
 NOT_TITLE = re.compile(r"seminar|praktikum|project|projekt|thesis|\bmaster|vorkurs|brückenkurs|tutori|didakt|schwerpunkt|\.{4}|(\. ){4}|unterricht|kenntnisse|geschichte|wahlpflicht|modulgruppe|vertiefung|gymnasial|vermittel|eingeübt|empfohlen|\b(wird|werden|sind|ist|sollte\w*|o\. ä\.|und|sowie|der|die|in|für|mit|of|and|or|oder|bis|sowie)$|\b(wird|werden|sind|ist)\b|[;•,/]|[a-zäöü]{3}[.:]$", re.I)
 LABELS = re.compile(r"\b(inhalte?|contents?|ects|leistungspunkte|credits?|cps?|literatur\w*|modulverantwortliche\S*|verantwortliche\S*|dozent\w*|lehrende\S*|lernziele|lernergebnisse?|qualif\w*ziele?|ziele|"
                     r"prüfung\w*|voraussetzung\w*|sws|lehrform\w*|lehrsprache|workload|arbeitsaufwand|turnus|learning outcomes?)\b", re.I)
-CONTENT = re.compile(r"^\s*(?:\d\s+)?(studieninhalte(?=:)|(?:lehr|modul|lern)?inhalte?(?: des (?:teil)?moduls)?|(?:module |course )?contents?|inhalte? */ *contents?)\b(?: \([^)]*\))?\s*:?\s*(.*)$", re.I)
-STOP = re.compile(r"^\s*(?:\d\s+)?(literatur|empfohlene|lernziel|lernergebnis|lernform|qualif|ziele?\b|kompetenz|angestrebte|medien|voraussetz|vorkenntn|lehr(form|methode|- ?und|veranst|spra)|prüfung|studien|zuordn|angebot|workload|arbeitsauf|verwend|"
+CONTENT = re.compile(r"^\s*(?:\d\s+|\d\.\d\s+(?=Lerninhalte))?(studieninhalte(?=:)|(?:lehr|modul|lern)?inhalte?(?: des (?:teil)?moduls)?|(?:module |course )?contents?|inhalte? */ *contents?)\b(?: \([^)]*\))?\s*:?\s*(.*)$", re.I)
+STOP = re.compile(r"^\s*(?:\d\s+(?:\d\.\d\s+)?)?(modulkurzinf|literatur|empfohlene|lernziel|lernergebnis|lernform|qualif|ziele?\b|kompetenz|angestrebte|medien|voraussetz|vorkenntn|lehr(form|methode|- ?und|veranst|spra)|prüfung|studien|zuordn|angebot|workload|arbeitsauf|verwend|"
                   r"modulverant|modulhandb|modulkat|dozent|sprache|turnus|form (der|und)|art der|benotung|bemerk|sonstig|hinweis|unterrichtsspr|learning|objective|literature|recommended|examin|assessment|prerequisite|teaching|media|leistungsn|"
                   r"zugeordnete|kontaktzeit|stand:|ects|bezug zur|bonus|teilnahme|name des)", re.I)
 PERSON = re.compile(r"((?:(?:apl\. |Hon\.-|Jun\.-)?Prof\.|PD|Dr\.|Dipl\.-\S+)(?:[ -]*(?:Dr|rer|nat|habil|Ing|phil|h|c|sc|math|pol|oec|techn)\.(?:-Ing\.)?|\s*\(?[A-Z]{2,4}\)?(?=\s+[A-Z]))*)\s+((?:[A-ZÄÖÜ][\w'-]+|[A-Z]\.|von|van|der|de|zu)(?:[ ](?:[A-ZÄÖÜ][\w'-]+|[A-Z]\.|von|van|der|de|zu))+)")
@@ -81,6 +81,15 @@ def _lines(text_path):
             lines[i] = (page, _titled(re.sub(r"^(Mathematik I+) \(.*", r"\1", m[1]), ln))
         elif re.fullmatch(r"\s*1?\s*Modulname", ln) and re.match(r"\s*1\.1\s+Modulkürzel", lines[min(i + 2, len(lines) - 1)][1]):  # Darmstadt
             lines[i] = (page, _titled(lines[i + 1][1], lines[i + 1][1]))
+    for i, (page, ln) in enumerate(lines[:-1]):
+        if re.match(r"\s*1\s+(1\.1\s+)?Modulbezeichnung\b(?!:)", ln):  # Titel in der Zeile darunter, rechts die Kennnummer (Münster)
+            lines[i + 1] = (lines[i + 1][0], _titled(re.split(r"\s{3,}|\s+/\s+", lines[i + 1][1].strip())[0], lines[i + 1][1]))
+        elif (m := re.fullmatch(r"\s*(\S.*?) \([A-Z]{2,4}\d?\)\s*", ln)) and re.fullmatch(r"\d\. Semester", lines[i + 1][1].strip()):  # eine Webseite je Modul (Mannheim)
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul [A-Z]{2,4}-\d{3} (?:/ )?(\S.*)", ln)) and re.match(r"\s*Untertitel\s", lines[i + 1][1]):  # Hannover: „Mathematik 1“ steht teils nur im Untertitel
+            sub = re.sub(r"^\s*Untertitel\s+", "", lines[i + 1][1]).strip()
+            use = not TITLE.search(m[1]) or re.fullmatch(r"Mathematik \d", sub)
+            lines[i] = (page, _titled(sub, lines[i + 1][1]) if use and TITLE.search(sub) else _titled(m[1], ln))
     # Webseite mit einem Block je Veranstaltung: Titel, darunter allein „Inhalte“, dann „Kontaktzeit“ (RPTU)
     if len(hit := [i for i, (_, ln) in enumerate(lines[:-1]) if re.fullmatch(r"\s*Inhalte?\s*", lines[i + 1][1]) and any(re.fullmatch(r"\s*Kontaktzeit\s*", x) for _, x in lines[i + 2:i + 60])]) >= 5:
         for i in hit:
@@ -98,6 +107,7 @@ def _title(line: str) -> str | None:
     line = re.sub(r"^\s*(Modul|Titel des Moduls):\s+|^[BAE]M (?=[A-ZÄÖÜ])", "", line)
     s = re.sub(r"\s*\(\d[^)]*(SWS|ECTS|CP|LP)[^)]*\)", "", re.split(r"\s{3,}|\s+/\s+", line.strip())[0])
     s = unicodedata.normalize("NFKC", NUMBERING.sub("", s, count=1)).strip(" :*")
+    s = re.sub(r" \((MAT\d|IB\d*-MI\d)\)$", "", s)
     if s.count("(") > s.count(")"):
         s = s[:s.rindex("(")].strip()  # abgeschnittener Klammerzusatz
     return s if 5 <= len(s) <= 130 and TITLE.search(s) and not NOT_TITLE.search(s) else None
@@ -166,7 +176,7 @@ def _ects(seg):
     for i, (page, ln) in enumerate(seg[:30]):
         if m := re.search(r"\bLP\s*:\s*(\d{1,2}(?:[.,]5)?)", ln):
             return float(m[1].replace(",", ".")), page, _squash(ln)[:200]
-        if m := re.search(r"(?:(?<=\s)|^)(LP|Credits:?)(?=\s|$)", ln):  # Tabellenkopf „Studienabschnitt   LP   Aufwand“
+        if m := re.search(r"(?:(?<=\s)|^)(LP|CP|Credits:?)(?=\s|$)", ln):  # Tabellenkopf „Studienabschnitt   LP   Aufwand“
             for pg, below in seg[i + 1:i + 3]:
                 for x in re.finditer(r"(?<![\w.,+(-])\d{1,2}(?:,5)?(?![\w.,+)-])", below):
                     if abs(x.start() - m.start()) <= 5 and 3 <= float(x[0].replace(",", ".")) <= 24:
@@ -183,6 +193,8 @@ def _people(seg, label):
         found, tail = [], [rest] + [t for _, t in seg[i + 1:i + 12]]
         if m.start() > 40 and not rest.strip() and len(tail) > 1 and (c := re.split(r"\s{3,}", tail[1].strip()))[1:]:
             tail = [c[-1]]  # Beschriftung in der rechten Spalte: nur der Eintrag direkt darunter
+        if back := re.findall(r"([A-ZÄÖÜ][\w'-]+(?: [A-ZÄÖÜ][\w-]+)?), ([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w.-]*)?), (Prof(?:essor(?:in)?\b|\.(?: Dr\.(?:-Ing\.)?)?)|Dr\.)", rest):  # „Sprengel, Frauke, Prof. Dr.“ (Hannover)
+            return page, [("" if ti.startswith("Professor") else ti, f"{vor} {nach}", f"{nach}, {vor}, {ti}") for nach, vor, ti in back]
         if i and re.match(r"\s*(modul-?|modulverant-?|verant-?)\s{2,}", seg[i - 1][1], re.I):  # Beschriftung umbrochen, der Name steht in der Zeile darüber
             tail = [re.sub(r"^\s*\S+", "", seg[i - 1][1])] + tail
         for k, t in enumerate(tail):
@@ -211,7 +223,7 @@ def _people(seg, label):
     for i, (page, ln) in enumerate(seg[:40]):  # Tabellenkopf „LP (ECTS)   Dozent/in   Prüfer/in“: Name in derselben Spalte darunter
         if (m := re.search(label, ln, re.I)) and len(re.split(r"\s{3,}", ln.strip())) > 1 and i + 1 < len(seg):
             for x in re.finditer(r"\S+(?: \S+)*", seg[i + 1][1]):
-                if abs(x.start() - m.start()) <= 2 and re.fullmatch(rf"{name}(?: {name})?(?:, {name}(?: {name})?)*", x[0]) and not LABELS.search(x[0]) and not re.search(r"dekan|englisch|deutsch|titel|modul|mathemat|informat|sommer|winter|semester|jährlich|pflicht|vorlesung|übung|keine", x[0], re.I):
+                if abs(x.start() - m.start()) <= 2 and re.fullmatch(rf"{name}(?: {name})?(?:, {name}(?: {name})?)*", x[0]) and not LABELS.search(x[0]) and not re.search(r"dekan|englisch|deutsch|sprache|titel|modul|mathemat|informat|sommer|winter|semester|jährlich|pflicht|vorlesung|übung|keine", x[0], re.I):
                     return seg[i + 1][0], [("", n, n) for n in x[0].split(", ")]
     return None
 

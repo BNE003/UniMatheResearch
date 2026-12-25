@@ -113,6 +113,7 @@ Ab 7 sehr hoch, ab 5 hoch, ab 3 mittel, sonst niedrig. Ist die Erklärung vorhan
 6. Fehlt eine Prüfung im neueren Plan, ist sie zu klären und nicht automatisch abgesagt.
 7. „Vergangen“ ergibt sich beim Lesen aus dem Datum und wird nie gespeichert.
 8. `exam_dates.json` enthält nur geprüfte, kommende Termine mit sicherem Modulbezug und abgesagte. `dataVersion` steigt nur, wenn sich der Inhalt ändert.
+9. `index.json` nennt je Hochschule unter `logo` Dateien (`png`, `svg`), Lizenz, Urheber und Quelle. Bei `attributionRequired: true` muss die App Urheber und Lizenz nennen. Logos sind unabhängig davon als Marken geschützt: nur zur Kennzeichnung der Hochschule verwenden, nicht verändern und keine Partnerschaft andeuten.
 
 ## Auswertung ohne KI
 

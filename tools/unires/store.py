@@ -3,6 +3,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from urllib.parse import unquote
 
 from pydantic import ValidationError
 
@@ -145,7 +146,8 @@ def check_quote(text_path: str | None, page: int | None, quote: str) -> tuple[st
 
 def _source(con, url) -> dict | None:
     q = "SELECT s.*,d.text_path FROM sources s LEFT JOIN documents d ON d.id=s.document_id WHERE s.url=?"
-    r = con.execute(q, (str(url),)).fetchone() or con.execute(q, (str(url).rstrip("/"),)).fetchone()
+    # Pydantic kodiert Umlaute („%C3%9C“), Links auf Webseiten stehen oft unkodiert da: beide Schreibweisen meinen dieselbe Quelle.
+    r = next((x for u in (str(url), str(url).rstrip("/"), unquote(str(url))) if (x := con.execute(q, (u,)).fetchone())), None)
     return dict(r) if r else None
 
 

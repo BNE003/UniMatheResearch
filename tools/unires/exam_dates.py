@@ -159,6 +159,8 @@ def read_plan(src: dict) -> dict:
     prov = bool(re.search(r"vorläufig|entwurf|unverbindlich", text, re.I))
     highlight = bool(re.search(r"(änderung|anpassung)\w*[^.\n]{0,40}(gelb|markiert|farbig)", text, re.I))
     out, total, cols, width = [], 0, None, 0
+    if blocks := organizer_rows(pages, "provisional" if prov else "confirmed"):
+        return {"listings": blocks, "total": len(blocks), "published": published(pages) or src["published"]}
     for page, above, body, lit in (_pdf_tables if path.suffix == ".pdf" else _html_tables)(path):
         for i, row in enumerate(body):
             if h := header(row):
@@ -185,6 +187,7 @@ def read_plan(src: dict) -> dict:
             if r["weekday"] and r["weekday"] != weekday(r["date"]):
                 r["agrees"], r["problem"] = False, f"Wochentag {r['weekday']} passt nicht zum Datum {r['date']}"
             out.append(r)
+    out = _by_curriculum(out)
     if not total:
         out = text_rows(pages, "provisional" if prov else "confirmed")
         total = len(out)
@@ -194,6 +197,65 @@ def read_plan(src: dict) -> dict:
 _DATE = r"\d{1,2}\. ?(?:[A-Za-zä]+\.? ?|\d{1,2}\.)\d{2,4}"
 _ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?:(?P<min>\d{{2,3}})(?: ?Min\w*\.?)?\s+)?(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
 _MONTHS = {m[:3].lower(): i for i, m in enumerate("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(), 1)}
+
+
+def _by_curriculum(rows_: list[dict]) -> list[dict]:
+    """Hannover: eine Zeile je Studiengang mit Kennung „MAB-101“ am Ende. Gleiche Prüfung zur gleichen Zeit wird ein Eintrag mit allen Kennungen."""
+    out, seen = [], {}
+    for r in rows_:
+        ids = re.findall(r"\b[A-Z]{3}-\d{3}\b", (r["quote"] or "") if re.search(r" [A-Z]{3}-\d{3}$", r["title"]) or r["title"].startswith("Modul: ") else "")
+        own = re.search(r" ([A-Z]{3}-\d{3})$", r["title"])
+        if len(r["examiners"]) == 2 and re.search(rf"\b[A-Z]{{2,3}} {re.escape(', '.join(r['examiners']))} \d\d\.", r["quote"] or ""):
+            r["examiners"] = [f"{r['examiners'][1]} {r['examiners'][0]}"]  # „HAN Hanauska, Franz 15.01.2027“
+        if not own and not ids and not r["title"].startswith("Modul: "):
+            out.append(r)
+            continue
+        if len(r["examiners"]) == 2 and own and all(" " not in x for x in r["examiners"]):
+            r["examiners"] = [f"{r['examiners'][1]} {r['examiners'][0]}"]  # Zitatzeile gehört zu einer Nachbarzeile
+        ids = [own[1]] if own else ids[:1]
+        r["title"] = re.sub(r"^Modul: | [A-Z]{3}-\d{3}$", "", r["title"])
+        if e := seen.get((r["date"], r["start_time"], r["title"])):
+            e["codes"] += [x for x in ids if x not in e["codes"]]
+            e["examiners"] += [x for x in r["examiners"] if x not in e["examiners"]]
+            e["agrees"] = e["agrees"] or r["agrees"]
+        else:
+            seen[(r["date"], r["start_time"], r["title"])] = r | {"codes": ids}
+            out.append(seen[(r["date"], r["start_time"], r["title"])])
+    for r in out:
+        c = r.pop("codes", None)
+        if c == []:
+            r["code"] = None
+        elif c:
+            r["code"], r["programs"], r["agrees"] = ", ".join(c), sorted({x[:3] for x in c}), True
+    return out
+
+
+def organizer_rows(pages: list[dict], status: str) -> list[dict]:
+    """THM Organizer: je Prüfung ein Block mit einem Feld je Zeile (Datum, Uhrzeit, Titel, „Klausur“, Personen, Gruppen, Räume)."""
+    out = []
+    for p in pages:
+        ln = [x.strip() for x in p["text"].splitlines() if x.strip()]
+        at = [i for i in range(len(ln) - 3) if re.fullmatch(r"\d\d\.\d\d\.20\d\d", ln[i]) and re.fullmatch(r"\d\d:\d\d - \d\d:\d\d", ln[i + 1])]
+        for i, end in zip(at, at[1:] + [len(ln)]):
+            block = ln[i + 3:min(end, i + 60)]
+            if "Klausur" not in block[:2]:
+                continue
+            day, (a, b) = parse_date(ln[i]), ln[i + 1].split(" - ")
+            staff = block[block.index("Lehrende:"):] if "Lehrende:" in block else [] if "Aufsichten:" in block else block
+            mins = int(b[:2]) * 60 + int(b[3:]) - int(a[:2]) * 60 - int(a[3:])
+            out.append({k: None for k in FACTS} | {
+                "title": ln[i + 2], "date": day, "start_time": a, "end_time": b, "duration_min": mins if 30 <= mins <= 300 else None, "second_examiners": [], "exam_form": "Klausur",
+                "examiners": [x.split(",")[0] for x in staff if re.fullmatch(r"[A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w-]+)?, [A-Z]\.", x)], "tags": [],
+                "programs": sorted({x.split(".")[0] for x in block if re.fullmatch(r"[A-Z]{2,5}(?:\.[A-Z])?\.(?:\d|K\w+)", x)}), "status": status, "page": p["page"], "quote": " ".join(ln[i:i + 4]),
+                "attempt": "retake" if "Klausur ohne Veranstaltung" in block else None, "heading": None, "weekday": None, "notes": None, "agrees": True})
+    merged = {}
+    for r in out:  # dieselbe Klausur steht je Veranstaltung noch einmal da
+        k = (r["date"], r["start_time"], r["title"], tuple(r["examiners"]))
+        if k in merged:
+            merged[k]["programs"] = sorted({*merged[k]["programs"], *r["programs"]})
+        else:
+            merged[k] = r
+    return list(merged.values())
 
 
 def text_rows(pages: list[dict], status: str) -> list[dict]:
@@ -298,7 +360,7 @@ def link(con, uid: int, r: dict) -> list[dict]:
     known = {}
     for label in r["programs"]:
         hit = [p for p in scope.values() if (p["abbreviation"] or "").lower() == label.lower() or slugify(label) in (slugify(f"{p['name']} {p['degree']}"), slugify(p["name"]))] or \
-              [p for p in scope.values() if label.isupper() and len(label) <= 4 and _is_code_of(label, p["name"])]
+              [p for p in scope.values() if not p["abbreviation"] and label.isupper() and len(label) <= 4 and _is_code_of(label, p["name"])]  # bekanntes Kürzel schlägt Raten
         known[label] = hit[0] if len(hit) == 1 else None
         out.append({"kind": "program", "label": label, "ref_id": known[label] and known[label]["id"], "certain": int(bool(known[label])), "note": None if known[label] else "Bezeichnung laut Plan, Studiengang noch nicht erfasst"})
     for m in named:
@@ -332,6 +394,8 @@ def _tokens(s: str | None) -> set[str]:
 
 
 def _series(url: str) -> str:
+    if "/organizer/" in url:  # THM: je Fachbereich eine eigene Liste, auf mehrere Seiten verteilt
+        return url.split("/organizer/", 1)[1]
     name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
     part = re.search(r"(?:phase|teil|block)[-_ ]*(\d)", name)  # „Phase 1“ und „Phase 2“ ergänzen sich, keine ersetzt die andere
     return re.sub(r"[^a-z]+", "", name) + (part[1] if part else "")
@@ -411,6 +475,8 @@ def ingest(con, uni: dict, src: dict, semester: str, listings: list[dict], stand
             _rate(con, eid, official)
         if complete:
             for e in events:  # im selben Plan früher genannt, jetzt nicht mehr: nie still als abgesagt werten
+                if "/organizer/" in src["url"]:
+                    break  # Einträge wandern zwischen den Seiten, ihr Fehlen sagt nichts
                 if e["id"] in used or not (sid in e["sources"] or _series(src["url"]) in e["series"]) or e["status"] == "cancelled" or (stand and e["stand"] > stand):
                     continue
                 gone = con.execute("UPDATE exam_date_sources SET listed=0 WHERE exam_date_id=? AND listed=1 AND source_id IN (SELECT id FROM sources WHERE id=? OR id IN (%s))" % ",".join(map(str, e["sources"])), (e["id"], sid)).rowcount

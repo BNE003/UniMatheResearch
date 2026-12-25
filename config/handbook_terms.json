@@ -77,7 +77,7 @@
   ["potenzreihe|power series", ["power_series"], []],
   ["grenzwert(?!s(a|ä)tz)|\\blimits?\\b|\\blimes\\b", ["limits_functions"], []],
   ["konvergenz (von|unendl)|konvergenz\\b|convergence of seq", ["sequence_convergence"], []],
-  ["stetig(?!e[nr]? (und diskrete )?(verteil|zufall|gleichv))|\\bcontinu(ity|ous func)", ["continuity"], []],
+  ["stetig(?!e[nr]? (und diskrete )?(parametrische )?(verteil|zufall|gleichv|wahrscheinl|dichte)|-diskret)|\\bcontinu(ity|ous func)", ["continuity"], []],
   ["zwischenwertsatz|intermediate value", ["intermediate_value"], []],
   ["elementare funktion|funktionen einer (reellen )?(variablen|veränderlichen)|reelle funktionen|elementary functions", ["function_properties"], []],
   ["\\bpolynom(e|en|funktion)?|\\bpolynomials?\\b", ["polynomials"], []],
