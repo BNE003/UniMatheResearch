@@ -745,6 +745,20 @@ Bauingenieure I N102-S"""
         self.assertTrue(harvest._overview(lines("2.4   Physik", "2.5   Mathematik 2"), 1))
         self.assertFalse(harvest._overview(lines("Bachelorstudiengang", "2.5   Mathematik 2", "Semester"), 1))
 
+    def test_partial_differential_equations_are_not_ordinary(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        for x in ("Numerik partieller Differentialgleichungen", "Partielle Differentialgleichungen: Separationsansatz", "Cauchy-Riemannsche Differentialgleichungen"):
+            self.assertNotIn("ode_basics", ids(x), x)
+        self.assertIn("pde", ids("Numerik partieller Differentialgleichungen"))
+        for x in ("gewöhnliche und partielle Differentialgleichungen", "Lineare Differentialgleichungen", "Differentialgleichungen erster Ordnung", "ordinary and partial differential equations"):
+            self.assertIn("ode_basics", ids(x), x)
+        self.assertNotIn("group_axioms", ids("Discussion in small groups"))
+        self.assertIn("group_axioms", ids("Groups, rings and fields"))
+
+    def test_deadline_after_exam_date_is_no_time(self):
+        self.assertIsNone(exam_dates._ROW.search("09.02.2027 05.01.2027"))
+        self.assertEqual(exam_dates._ROW.search("09.02.2027 10:00 - 12:00").group("a", "b"), ("10:00", "12:00"))
+
     def test_credits_and_lecturers_in_columns(self):
         self.assertEqual(harvest._ects([(1, "    180 h        6       AIN1, KIR1       Jedes Semester")])[0], 6)
         self.assertEqual(harvest._ects([(1, "ECTS-Leistungspunkte und Benotung   5.0")])[0], 5)

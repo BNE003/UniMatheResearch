@@ -32,7 +32,9 @@ for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         hit = None
         for p in pages:
             t = re.sub(r"\s+", " ", p["text"].replace("\xad", ""))
-            hit = re.search(rf"((?:Prof\.|Dr\.)(?: ?(?:Prof|Dr|rer|nat|habil|Ing|phil|techn|oec|math)\.(?:-Ing\.)?|-Ing\.)* )({FIRST}(?: {FIRST})?) {last}\b", t) or re.search(rf"()\b({FIRST}) {last}\b", t) or re.search(rf"()\b{last}, (?:Prof\. |Dr\. )*({FIRST})\b", t)
+            if m := re.search(rf"(?m)^[ \t]*({last}, (?:(?:Prof|Dr|PD|apl)\S* )*({FIRST}))\b", p["text"]):  # alphabetische Liste: sonst würde der Vorname der Zeile davor genommen
+                hit = re.fullmatch(rf"()(?:{last}, (?:\S+\. )*)({FIRST})", m[1])
+            hit = hit or re.search(rf"((?:Prof\.|Dr\.)(?: ?(?:Prof|Dr|rer|nat|habil|Ing|phil|techn|oec|math)\.(?:-Ing\.)?|-Ing\.)* )({FIRST}(?: {FIRST})?) {last}\b", t) or re.search(rf"()\b({FIRST}) {last}\b", t) or re.search(rf"()\b{last}, (?:Prof\. |Dr\. )*({FIRST})\b", t)
             if hit and hit[2] not in ("Prof", "Dr", "Herr", "Frau", "Professor", "Professorin"):
                 break
             hit = None

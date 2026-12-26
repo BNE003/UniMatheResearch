@@ -296,6 +296,53 @@ def _lines(text_path):
                     lines[k] = (lines[k][0], "Content")
                 elif re.match(r"\s*(Usability and Relationship|Intended Learning)", lines[k][1]):
                     lines[k] = (lines[k][0], "Literature")
+        elif (m := re.match(r"\s*Modul\s+\d{5}\s+(\S.*)", ln)) and re.match(r"\s*zugeordnet zu:", lines[i + 1][1]):  # Cottbus-Senftenberg
+            lines[i] = (page, _titled(m[1], ln))
+            events = False
+            if n := next((n for n in range(i + 2, min(i + 12, len(lines))) if re.match(r"\s*Verantwortlich\s", lines[n][1])), None):
+                lines[i + 2:n] = [(page, "")] * (n - i - 2)
+            for k in range(i + 1, min(i + 160, len(lines))):
+                x = lines[k][1]
+                if re.match(r"\s*Modul\s+\d{5}\s", x):
+                    break
+                events = events or bool(re.match(r"\s*(Veranstaltungen (zum Modul|im aktuellen)|Zwingende Voraussetzungen|Empfohlene Voraussetzungen)", x))
+                if re.match(r"\s*(Lehrformen|Modulprüfung|Prüfungsleistung)", x):
+                    events = False
+                if events or re.match(r"\s*(Modultitel\s|Stand: \d|Seite \d+ von|Brandenburgische Technische)", x):
+                    lines[k] = (lines[k][0], "Voraussetzungen" if re.match(r"\s*(Empfohlene|Zwingende) V", x) else "")
+        elif (m := re.match(r"\s*[A-Z]{2}-[A-Z][A-Za-z]{1,3}-\d{4}\s{5,}(\S.*)", ln)) and any("Modulbeauftragte" in x for _, x in lines[i + 1:i + 5]):  # Witten/Herdecke
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Name of module:\s{5,}(?:[A-Z]{2,4} \d{3} )?(\S.*)", ln)) and any(re.match(r"\s*Module director:", x) for _, x in lines[i + 1:i + 5]):  # KLU
+            lines[i] = (page, _titled(m[1], ln))
+        elif m := re.match(r"\s*Modul \d{6} \| (\S.*)", ln):  # Zeppelin
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Titel des Moduls\s{5,}(\S.*)", ln)) and re.match(r"\s*Modul-Code\s", lines[i + 1][1]):  # Greifswald
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul:\s{5,}(\S.*)", ln)) and re.match(r"\s*Modulabschluss:", lines[i + 1][1]):  # Ilmenau
+            lines[i] = (page, _titled(m[1], ln))
+            known = False
+            for k in range(i + 1, min(i + 160, len(lines))):
+                x = lines[k][1]
+                if re.match(r"\s*Modul:\s{5,}", x):
+                    break
+                known = (known or x.strip() == "Vorkenntnisse") and x.strip() != "Inhalt"
+                if known:
+                    lines[k] = (lines[k][0], "Voraussetzungen" if x.strip() == "Vorkenntnisse" else "")
+        elif (m := re.match(r"\s*Modulname:?\s{5,}(\S.*)", ln)) and any(re.match(r"\s*Modulverantwortlich\s", x) for _, x in lines[i + 1:i + 4]):  # Chemnitz
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 30, len(lines) - 1)):
+                if re.match(r"\s*Inhalte und\s+Inhalte:", lines[k][1]):
+                    lines[k] = (lines[k][0], "Inhalte")
+                    lines[k + 1] = (lines[k + 1][0], re.sub(r"^\s*Qualifikationsziele", "", lines[k + 1][1]))
+                    break
+        elif (m := re.match(r"\s*Modulname:\s{5,}(\S.*)", ln)) and re.match(r"\s*\(englisch\):", lines[i + 1][1]):  # Freiberg: „Nachname, Vorname / Prof. Dr.“
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 75, len(lines))):
+                x = lines[k][1]
+                if re.match(r"\s*Modulname:", x):
+                    break
+                if "Leistungspunkten" in x:
+                    lines[k] = (lines[k][0], re.sub(r"Leistungspunkten:?", "", x))
         elif re.match(r"\s*1a\. Modultitel \(deutsch\)", ln):  # Clausthal: nummerierte Felder, Werte jeweils in der Zeile darunter
             title = re.split(r"\s{3,}", lines[i + 1][1].strip())[0]
             lines[i + 1] = (page, _titled(re.sub(r"\s*\([A-Z][a-z]+ .*$", "", title), lines[i + 1][1]))
@@ -472,6 +519,18 @@ def _people(seg, label):
         team = re.findall(r"(((?:(?:Prof|Dr|rer|nat|habil|M|Sc|B|Dipl)\.(?:-\w+\.)?(?:Sc\.)?\s?|Dipl\.-\w+\.? )*)([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w.-]*)* [A-ZÄÖÜ][\w-]+) \(([^)]*)\))", block)
         want = "Dozent" if "dozent" in label else "Inhaltverantwortlicher"
         return seg[k][0], [(ti.strip(), name, full) for full, ti, name, roles in team if want in roles.split(", ")]
+    if "verantwort" in label:  # Cottbus-Senftenberg: „Prof. Dr. rer. nat. habil. Muster, Kim“
+        for page, ln in seg[:12]:
+            if m := re.match(r"\s*Verantwortlich\s{10,}((?:(?:apl|Prof|PD|Dr|rer|nat|habil|pol|oec|phil|Ing|Dipl|Jun)\S*\s)+)([A-ZÄÖÜ][^,]+), ([A-ZÄÖÜ][\w.-]+(?: [A-ZÄÖÜ][\w.-]+)*)$", ln):
+                return page, [(m[1].strip(), f"{m[3]} {m[2]}", _squash(f"{m[1]}{m[2]}, {m[3]}"))]
+    if (k := next((k for k, (_, ln) in enumerate(seg[:8]) if re.match(r"\s*Dozent\(en\):" if "dozent" in label else r"\s*Verantwortlich\(e\):", ln)), None)) is not None:  # Freiberg: „Muster, Kim / Prof. Dr.“
+        names = []
+        for page, ln in seg[k:k + 6]:
+            if not (m := re.match(r"(?:\s*\S+\(en?\):)?\s+([A-ZÄÖÜ][^,/:]*), ([^,/]+) / ((?:Prof|Dr|PD|Jun|Apl)\S*(?: \S+)*)\s*$", ln)) or names and re.match(r"\s*\S+\(en?\):", ln):
+                break
+            names.append((m[3], f"{m[2].strip()} {m[1].strip()}", _squash(re.sub(r"^\s*\S+\(en?\):", "", ln))))
+        if names:
+            return seg[k][0], names
     if "verantwort" in label and (k := next((k for k, (_, ln) in enumerate(seg[:-1]) if re.match(r"\s*Zuständige Personen\s+Modulverantwortung:", ln)), None)) is not None:  # Oldenburg
         names = [_squash(x) for x in seg[k + 1][1].split(",")]
         return (seg[k + 1][0], [("", x, x) for x in names if re.fullmatch(r"[A-ZÄÖÜ][\w.-]+(?: [\w.-]+)* [A-ZÄÖÜ][\w-]+", x)][:4]) or None
@@ -616,7 +675,7 @@ def _full_names(con, uni_id: int, people):
 
 
 def _duration(seg):
-    hits = [(int(m[1]), page, _squash(ln)[:200]) for page, ln in seg if re.search(r"klausur|schriftl|schrp|prüfung|exam", ln, re.I) for m in re.finditer(r"\b(\d{2,3})[ -]*min", ln, re.I) if not re.search(r"\d\s*(-|–|bis)\s*$", ln[:m.start()])]  # „120-180 Min.“ legt nichts fest
+    hits = [(int(m[1]), page, _squash(ln)[:200]) for page, ln in seg if re.search(r"klausur|schriftl|schrp|prüfung|exam|\bKA (?:\w+ )?\[", ln, re.I) for m in re.finditer(r"\b(\d{2,3})[ -]*min", ln, re.I) if not re.search(r"\d\s*(-|–|bis)\s*$", ln[:m.start()])]  # „120-180 Min.“ legt nichts fest
     return hits[0] if len({h[0] for h in hits}) == 1 and 30 <= hits[0][0] <= 240 and hits[0][0] % 5 == 0 else None
 
 

@@ -206,7 +206,7 @@ def read_plan(src: dict) -> dict:
 
 
 _DATE = r"\d{1,2}\. ?(?:[A-Za-zä]+\.? ?|\d{1,2}\.)\d{2,4}"
-_ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?:(?P<min>\d{{2,3}})(?: ?Min\w*\.?)?\s+)?(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
+_ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?:(?P<min>\d{{2,3}})(?: ?Min\w*\.?)?\s+)?(?P<a>\d{{1,2}}[:.]\d\d(?!\d|\.\d))(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
 _LONG = re.compile(r"\s*(?P<code>M\.\d{3}\.\d{4})\s+(?P<title>\S.*?)\s{3,}(?P<nach>[\w -]+), (?P<vor>[\w.-]+(?: [\w.-]+)?)\s{3,}(?P<wd>[A-Z][a-z]+), (?P<d>\d{1,2})\. (?P<mon>[A-Za-zä]+) (?P<y>\d{4})\s+Klausur\b")
 _MONTHS = {m[:3].lower(): i for i, m in enumerate("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(), 1)}
 
