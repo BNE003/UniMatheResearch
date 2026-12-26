@@ -23,8 +23,8 @@ FACTS = ("date", "start_time", "duration_min", "room", "aids", "aids_note", "exa
 CORE = ("date", "start_time", "duration_min", "aids", "room")  # Änderungen daran sind für Studierende wichtig
 # Nur mathematische Prüfungen speichern, der Rest des Plans wird nicht gebraucht.
 MATH = re.compile(r"(?<!studierende der )(?<!stud. der )mathe|statisti|stochasti|numeri|algebra|(?<!textual )analysis\b(?!.*(business|daten|system|\bin fi))|wahrscheinlichkeit|optimierung|operations research|optimal control|kryptogra|diskrete strukturen", re.I)
-_HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$"),
-         ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn|^start$"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer"), ("examiner", r"prüfer|prüfende"),
+_HEAD = [("second", r"zweitpr|beisitz"), ("aids", r"hilfsmittel"), ("code", r"(fach|modul|prüfungs)-?\s?(nr|nummer)|^nr\.?$|kennnummer"), ("form", r"prüfungsart|prüfungsform|^art$|^kl ?/ ?pg"),
+         ("date", r"datum|^tag$|termin"), ("time", r"zeit|beginn|^start$"), ("room", r"raum|^ort$|hörsaal"), ("duration", r"dauer|^länge in"), ("examiner", r"prüfer|prüfende"),
          ("title", r"fach|modul|prüfung|veranstaltung|bezeichnung")]
 
 
@@ -85,11 +85,15 @@ def parse_row(cols: dict[int, str], row: list) -> dict | None:
     get = lambda k: _clean(" ".join(str(row[i]) for i, x in cols.items() if x == k and i < len(row) and row[i]))
     when = get("date") + " " + get("time")
     d, title = parse_date(when), get("title")
-    if not d or not title:
+    if not d or not title or len(set(re.findall(r"\d\d\.\d\d\.\d{2,4}", get("date")))) > 3:  # ganze Spalte in einer Zelle: Zuordnung unklar
         return None
     form = get("form")
     wd = re.search(r"\b(Mo|Di|Mi|Do|Fr|Sa|So)\b", when)
     people = lambda s: [p.strip() for p in re.split(r"[/;,]| und ", s) if re.fullmatch(r"[A-ZÄÖÜ][\w.\- ]+", p.strip())]
+    if m := re.fullmatch(r"KL (\d{2,3})", form):  # TH Brandenburg
+        form = f"Klausur {m[1]} min"
+    title = re.sub(r"(?<=Mathematik )l(?= |$)", "I", title)  # kleines L statt römischer Eins (TH Brandenburg)
+    title = re.sub(r"^Angewandte Mathematik (\d) /? ?(Ingenieurmathematik \1)$", r"\2", title)  # Name nach alter und neuer Ordnung
     kind = re.sub(r"\d{2,3}\s*min\.?.*$", "", form).strip() or None
     return {"date": d, "start_time": parse_time(when), "title": title, "code": ", ".join(get("code").split()) or None, "duration_min": parse_minutes(form) or parse_minutes(get("duration")) or (int(get("duration")) if re.fullmatch(r"\d{2,3}", get("duration").strip()) and 30 <= int(get("duration")) <= 300 else None),
             "exam_form": "mündlich" if re.search(r"\bm(ü|u)?e?ndl", form, re.I) or form.startswith("mdl") else kind, "room": get("room") or None, "aids": get("aids") or None,
@@ -156,10 +160,10 @@ def read_plan(src: dict) -> dict:
     """Liest alle Prüfungen eines Plans. Gibt mathematische Zeilen zurück und zählt den Rest nur."""
     path, pages = config.DOCUMENTS / src["path"], load_text(src["text_path"])
     text = "\n".join(p["text"] for p in pages)
-    prov = bool(re.search(r"vorläufig|entwurf|unverbindlich", text, re.I))
+    prov = bool(re.search(r"vorläufig|(?<!maschinenelemente )entwurf|unverbindlich", text, re.I))
     highlight = bool(re.search(r"(änderung|anpassung)\w*[^.\n]{0,40}(gelb|markiert|farbig)", text, re.I))
     out, total, cols, width = [], 0, None, 0
-    if blocks := session_rows(path, pages, "confirmed") or organizer_rows(pages, "provisional" if prov else "confirmed") or numbered_rows(pages, "provisional" if prov else "confirmed") or column_rows(pages, "provisional" if prov else "confirmed", src["url"]):
+    if blocks := session_rows(path, pages, "confirmed") or organizer_rows(pages, "provisional" if prov else "confirmed") or numbered_rows(pages, "provisional" if prov else "confirmed") or column_rows(pages, "provisional" if prov else "confirmed", src["url"]) or stacked_rows(pages, "provisional" if prov else "confirmed"):
         return {"listings": blocks, "total": len(blocks), "published": published(pages) or src["published"]}
     for page, above, body, lit in (_pdf_tables if path.suffix == ".pdf" else _html_tables)(path):
         for i, row in enumerate(body):
@@ -336,6 +340,66 @@ def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
                 if (prog := re.sub(r"^Bach(?:elor|\.)?[ -]", "", g.get("prog") or "")) and prog not in r["programs"]:
                     r["programs"].append(prog)
     return list(found.values()) if total >= 5 else []
+
+
+def _stacked(found: dict, page: int, quote: str, status: str, **x) -> None:
+    """Legt eine Prüfung an oder ergänzt bei derselben Prüfung Studiengang, Nummer und Prüfende."""
+    r = found.setdefault((x["date"], x["start_time"], x["title"], tuple(x["examiners"])), {k: None for k in FACTS} | {
+        "title": x["title"], "code": None, "date": x["date"], "start_time": x["start_time"], "duration_min": x.get("minutes"), "exam_form": "Klausur", "examiners": x["examiners"], "second_examiners": [],
+        "programs": [], "tags": [], "status": status, "page": page, "quote": re.sub(r"\s+", " ", quote).strip()[:300], "attempt": None, "heading": None, "weekday": x.get("weekday"), "notes": x.get("notes"), "agrees": True})
+    if x.get("code") and x["code"] not in (r["code"] or "").split(", "):
+        r["code"] = f"{r['code']}, {x['code']}" if r["code"] else x["code"]
+    r["programs"] += [p for p in x["programs"] if p not in r["programs"]]
+
+
+def stacked_rows(pages: list[dict], status: str) -> list[dict]:
+    """Pläne, in denen Jahr, Datum, Uhrzeit oder Studiengang nicht in der Zeile der Prüfung stehen, sondern darüber."""
+    text, found = "\n".join(p["text"] for p in pages), {}
+    if "Prüfungsplan für Studiengang" in text and (m := re.search(r"Prüfungszeitraum\s+(WiSe|SoSe) (20\d\d)", text)):  # Stralsund: „Maschinenbau  19.01.  14:00FMBMB1000  Mathematik I  Muster, Kim  Bachelor  1  K  120“
+        row = re.compile(rf"^(?P<prog>[A-Z].*?)\s*(?P<d>\d\d)\.(?P<m>\d\d)\.\s+(?P<a>\d\d:\d\d)\s*(?P<code>[A-Z]{{2,6}}\d{{4}}){_W}(?P<title>[A-Z]{_C}(?: +/ +{_C})?){_W}(?P<nach>[^\W\d][\w-]*(?: [\w-]+)*), (?P<vor>{_C}){_W}Bachelor\s+\d+\s+K[A-Z]?\s+(?P<min>\d{{2,3}})\b")
+        for p in pages:
+            for ln in p["text"].splitlines():
+                if not (g := row.match(ln)):
+                    continue
+                year = int(m[2]) + (m[1] == "WiSe" and int(g["m"]) < 9)
+                if not (day := parse_date(f"{g['d']}.{g['m']}.{year}")):
+                    continue
+                prog = {"Electrical Engineering": "Elektrotechnik", "Wirtschaftsingenieurwes": "Wirtschaftsingenieurwesen"}.get(g["prog"].strip(), g["prog"].strip(" /"))
+                _stacked(found, p["page"], ln, status, date=day, start_time=g["a"], minutes=int(g["min"]), title=re.sub(r"\s+", " ", g["title"]), code=g["code"], examiners=[f"{g['vor']} {g['nach']}"], programs=[prog], notes=f"Jahr laut Überschrift: {_clean(m[0])}")
+    elif re.search(r"HS Flensburg|in den Gebäuden der Hochschule", text) and re.search(r"Fachabschlussklausuren|Klausurtermine", text):  # Datum nur in der ersten Zeile eines Tages, darüber der Studiengang
+        for p in pages:
+            prog = day = wd = None
+            for ln in p["text"].splitlines():
+                if h := re.match(r"\s*(Bachelor|Master)[- ]Studiengang\b:?\s*(.*)", ln):
+                    name = re.sub(r"\s*\(.*", "", h[2]).strip()
+                    prog, day = (name.title() if name.isupper() else name) if h[1] == "Bachelor" else None, None
+                elif re.fullmatch(r"\s*(Mo|Di|Die|Mi|Do|Fr|Sa)\.\s*", ln):
+                    wd, day = ln.strip()[:2], None
+                elif g := re.match(rf"\s*(?:(?P<wd>Mo|Die?|Mi|Do|Fr|Sa)\s+)?(?P<date>\d\d\.\d\d\.(?:20)?\d\d)?\s+(?P<a>\d\d) [–-] (?P<b>\d\d)(?::(?P<bm>\d\d))?\s+(?P<code>\d{{3}} ?\d{{3}})\s+(?P<title>[A-ZÄÖÜ]{_C})", ln):
+                    if g["date"]:
+                        day, wd = parse_date(g["date"]), (g["wd"] or wd or "")[:2] or None
+                        wd = wd if not day or wd == weekday(day) else None
+                    if not (prog and day):
+                        continue
+                    first = f"{g['date']} " if g["date"] else ""
+                    _stacked(found, p["page"], ln, status, date=day, start_time=f"{g['a']}:00", minutes=(int(g["b"]) - int(g["a"])) * 60 + int(g["bm"] or 0), title=g["title"], code=g["code"].replace(" ", ""), examiners=[], programs=[prog], weekday=wd,
+                             notes=None if first else f"Datum steht im Plan in der ersten Zeile des Tages: {day}")
+    elif "Prüfungsplanung Bachelor BWL" in text:  # Albstadt-Sigmaringen: Uhrzeit steht als Blocknummer in der Zeile
+        start = {b: f"{int(h):02d}:{mi}" for b, h, mi in re.findall(r"Block (\d): Registrierung[^\n]*?Klausurbeginn: (\d{1,2})\.(\d\d) Uhr", text)}
+        names = {"BWL": "Betriebswirtschaft"}
+        for p in pages:
+            lines = [ln for ln in p["text"].splitlines() if ln.strip()]
+            for i, ln in enumerate(lines):
+                if not (g := re.match(rf"\s*(?P<wd>[A-Z][a-z]+tag|Mittwoch)\s+(?P<date>\d\d\.\d\d\.20\d\d)\s+(?:(?P<block>\d)(?={_W}))?(?P<mid>.*?)(?:{_W}|(?<=\d [A-Z]{{3}})\s+)(?P<title>[A-ZÄÖÜ][^\s\d]\S*(?: \S+)*){_W}(?:S{_W})?(?P<who>[A-ZÄÖÜ][\w/ -]+?)\s*$", ln)):
+                    continue
+                part = [lines[i - 1].strip()] if i and re.search(r"\d [A-Z]{3},$", lines[i - 1].strip()) and not re.search(r"20\d\d", lines[i - 1]) else []
+                part.append(g["mid"].strip())
+                if (part[-1] or part[0]).endswith(",") and i + 1 < len(lines):
+                    part.append(lines[i + 1].strip())
+                mins = re.search(r" \((\d{2,3}) Min\)$", g["title"])
+                _stacked(found, p["page"], ln, status, date=parse_date(g["date"]), start_time=start.get(g["block"] or ""), minutes=int(mins[1]) if mins else None, title=re.sub(r" \(\d+ Min\)$", "", g["title"]), examiners=re.split(r"\s*/\s*", g["who"]),
+                         programs=[names.get(x, x) for x in re.findall(r"\d ([A-Z]{3})\b", " ".join(part))], weekday=g["wd"][:2])
+    return list(found.values())
 
 
 def session_rows(path, pages: list[dict], status: str) -> list[dict]:
@@ -705,8 +769,14 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
             if m := re.search(r"\s+(\d{5,6})$", r["title"]):  # Veranstaltungsnummer hinter dem Titel
                 r["title"], r["code"] = r["title"][:m.start()], r["code"] or m[1]
             r["examiners"] = [x.strip() for e in r["examiners"] for x in re.split(r"(?<=\w)\s+(?=(?:Prof|Dr|PD)\b\.?)(?<!Prof\.\s)", e) if x.strip()] if any(e.count("Prof.") > 1 for e in r["examiners"]) else r["examiners"]
+        if re.search(r"/Fachbereich_\w+/(?:np_\w+|[A-Z]{2,4}-ws\d\d-n)\.pdf", s["url"]):  # TH Brandenburg: Plan der Nachprüfungen
+            for r in plan["listings"]:
+                r["attempt"] = "retake"
         for r in plan["listings"]:  # Plan eines einzelnen Studiengangs: gilt für jede Zeile, Spaltenkürzel sind keine Studiengänge
-            r["programs"] = [own[0]] if own and own[0] else [x for x in r["programs"] if not re.fullmatch(r"ancode|lps|st?po|mp|po", x, re.I)]
+            if m := re.search(r"^Mathematik \w+ \((Informatik|ACS)\)$", r["title"]):  # TH Brandenburg: gemeinsamer Plan zweier Studiengänge
+                r["programs"] = [{"ACS": "Applied Computer Science"}.get(m[1], m[1])]
+                continue
+            r["programs"] = [own[0]] if own and own[0] else [x for x in r["programs"] if not re.fullmatch(r"ancode|lps|pl|pvl|st?po|mp|po", x, re.I)]
         names = {title_key(re.sub(r"\(.*?\)", "", x)) for m in rows(con, "SELECT name,aliases FROM modules WHERE university_id=?", (uni["id"],)) for x in [m["name"], *(m["aliases"] or [])]}
         keep = [r for r in plan["listings"] if title_key(r["title"]) in names or MATH.search(r["title"])]
         if not semester and (m := re.search(r"WiSe_?(20\d\d)[-_](?:20)?(\d\d)", s["url"])):

@@ -508,8 +508,10 @@ def cmd_export(con, a):
 
 
 def cmd_dashboard(con, a):
+    import signal
     from .dashboard import serve
     con.close()
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)  # sonst beendet eine im Browser abgebrochene Anfrage den ganzen Server
     serve(a.port)
 
 

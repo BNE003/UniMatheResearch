@@ -840,5 +840,43 @@ class PackageTenTests(Base):
         self.assertIn("definite_integral", ids("Differentiation und Integration"))
 
 
+class PackageElevenTests(Base):
+    def test_partial_differentiation_is_no_pde(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        for text in ("Partielle Differentiation, Gradient", "totale und partielle Differenzierbarkeit"):
+            self.assertIn("partial_derivative", ids(text))
+            self.assertNotIn("pde", ids(text))
+        self.assertIn("pde", ids("Partielle Differentialgleichungen"))
+
+    def test_people_new_layouts(self):
+        names = lambda seg, label: [x[1] for x in (harvest._people(seg, label) or (0, []))[1]]
+        bremerhaven = [(1, "Lehrpersonal          NN, Muster, Kern-Beispiel          modulverantw.      NN")]
+        self.assertEqual((names(bremerhaven, r"dozent\S*"), names(bremerhaven, "modulverantw")), (["Muster", "Kern-Beispiel"], []))
+        albstadt = [(1, "9       Modulverantwortliche(r):"), (1, "        Prof. Dr. rer. nat. Kim Muster"), (1, "        Lehrende: Dr.-Ing. Anna Beispiel, Prof. Dr. rer. nat. Kim Muster")]
+        self.assertEqual(names(albstadt, r"modulverantwort\S*"), ["Kim Muster"])
+
+    def test_ects_flensburg(self):
+        self.assertEqual(harvest._ects([(1, "    150 h        5 Creditpoints      1. Semester")])[0], 5)
+
+    def test_stacked_rows_stralsund_year_from_heading(self):
+        text = """Prüfungsplan für Studiengang Prüfungszeitraum WiSe 2026
+Maschinenbau             19.01.  14:00FMBMB1000         Mathematik I              Muster, Kim            Bachelor   1   K   120
+Motorsport Engineering   19.01.  14:00FMBMB1000         Mathematik I              Muster, Kim            Bachelor   1   K   120
+"""
+        got = exam_dates.stacked_rows([{"page": 1, "text": text}], "confirmed")
+        self.assertEqual([(r["date"], r["start_time"], r["duration_min"], r["programs"], r["examiners"]) for r in got],
+                         [("2027-01-19", "14:00", 120, ["Maschinenbau", "Motorsport Engineering"], ["Kim Muster"])])
+
+    def test_stacked_rows_flensburg_date_above(self):
+        text = """Klausurtermine HS Flensburg
+Bachelor-Studiengang: Maschinenbau
+ Mo  18.01.2027   09 – 11     111 222    Mathematik 1
+                  13 – 15     111 333    Mathematik 2
+"""
+        got = exam_dates.stacked_rows([{"page": 1, "text": text}], "confirmed")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"], r["programs"]) for r in got],
+                         [("Mathematik 1", "2027-01-18", "09:00", 120, ["Maschinenbau"]), ("Mathematik 2", "2027-01-18", "13:00", 120, ["Maschinenbau"])])
+
+
 if __name__ == "__main__":
     unittest.main()
