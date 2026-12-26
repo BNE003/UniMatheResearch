@@ -114,7 +114,7 @@ def save_text(sha: str, pages: list[dict]) -> str:
 
 
 # Manche PDFs setzen „ff“, „fi“ als ein Zeichen: „Diﬀerentialgleichung“ fände sonst niemand.
-LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"})
+LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "Ɵ": "ti"})
 
 
 def load_text(name: str) -> list[dict]:

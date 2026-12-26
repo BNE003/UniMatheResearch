@@ -207,6 +207,7 @@ def read_plan(src: dict) -> dict:
 
 _DATE = r"\d{1,2}\. ?(?:[A-Za-zä]+\.? ?|\d{1,2}\.)\d{2,4}"
 _ROW = re.compile(rf"(?:(?P<wd>[A-Z][a-z]+tag|Mittwoch|Mo|Di|Mi|Do|Fr|Sa)\.?,?\s+)?(?P<date>{_DATE}),?\s+(?:(?P<min>\d{{2,3}})(?: ?Min\w*\.?)?\s+)?(?P<a>\d{{1,2}}[:.]\d\d)(?:\s*(?:-|–|—|bis)\s*(?P<b>\d{{1,2}}[:.]\d\d))?(?: ?Uhr)?")
+_LONG = re.compile(r"\s*(?P<code>M\.\d{3}\.\d{4})\s+(?P<title>\S.*?)\s{3,}(?P<nach>[\w -]+), (?P<vor>[\w.-]+(?: [\w.-]+)?)\s{3,}(?P<wd>[A-Z][a-z]+), (?P<d>\d{1,2})\. (?P<mon>[A-Za-zä]+) (?P<y>\d{4})\s+Klausur\b")
 _MONTHS = {m[:3].lower(): i for i, m in enumerate("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(), 1)}
 
 
@@ -475,6 +476,18 @@ def text_rows(pages: list[dict], status: str) -> list[dict]:
                 "tags": re.findall(r"\bW?P\d+(?:\+\d+)?\b", " ".join(left + right)), "examiners": staff, "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
                 "attempt": "retake" if re.search(r"wiederhol", f"{above} {title}", re.I) or (legend and right[-1:] == ["W"]) else None, "heading": above[:120] or None, "weekday": wd, "notes": None,
                 "agrees": bool(wd) and wd == (weekday(day) or "")[:2], **({} if not wd or wd == (weekday(day) or "")[:2] else {"problem": "Wochentag passt nicht zum Datum"})})
+    if not out:  # Paderborn: „Nummer Titel   Muster, Kim   Donnerstag, 18. Februar 2027   Klausur“, ohne Uhrzeit
+        for p in pages:
+            for ln in p["text"].splitlines():
+                if not (m := _LONG.match(ln)):
+                    continue
+                day = parse_date(f"{int(m['d'])}.{_MONTHS.get(m['mon'][:3].lower(), 99)}.{m['y']}")
+                if day:
+                    wd = m["wd"][:2]
+                    out.append({k: None for k in FACTS} | {
+                        "title": m["title"].strip(), "code": m["code"], "date": day, "start_time": None, "end_time": None, "duration_min": None, "programs": [], "second_examiners": [], "tags": [],
+                        "examiners": [f"{m['vor']} {m['nach']}"], "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300], "attempt": None, "heading": None, "weekday": wd, "notes": None,
+                        "agrees": wd == (weekday(day) or "")[:2], **({} if wd == (weekday(day) or "")[:2] else {"problem": "Wochentag passt nicht zum Datum"})})
     # Manche Pläne wiederholen alle Prüfungen in einer Gesamtliste.
     seen = {}
     for r in out:

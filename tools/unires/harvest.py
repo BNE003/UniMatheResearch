@@ -11,7 +11,7 @@ from .textutil import person_key, title_key
 
 NUMBERING = re.compile(r"^(?:modul(?:name|bezeichnung|titel)?\s*:?\s+)?(?:[A-Z]{0,3}\s?\d+(?:\.\d+)*\.?[:)]?\s+)?(?:\w{1,6}[-.]\w[\w.-]*\d[\w.-]*:?\s+)?", re.I)
 TITLE = re.compile(
-    r"^((wirtschafts|ingenieur|informatik|höhere|angewandte|applied|engineering|business)?[ -]?(mathemati(k|cs|sche (grundlagen|methoden)))|higher mathematics(?= [IV]+ [-–])|grundlagen mathematik|(wirtschafts|ingenieur|wirtschaftsinformatik-)mathematik|höhere mathematik|angewandte mathematik|applied mathematics|"
+    r"^((wirtschafts|ingenieur|informatik|höhere|angewandte|applied|engineering|business)?[ -]?(mathemati(k|cs|sche (grundlagen|methoden)))|higher mathematics(?= [IV]+ [-–])|grundlagen (mathematik|algebra|analysis|der mathematik [A-Z])|mathematik als lösungspotenzial|matrix algebra and advanced calculus I+|probability and random processes|mathematische methoden [IV]+: [\w ]+|grundlagen der wirtschaftsmathematik( und statistik)?|(wirtschafts|ingenieur|wirtschaftsinformatik-)mathematik|höhere mathematik|angewandte mathematik|applied mathematics|"
     r"(logik und )?diskrete (mathematik|strukturen)|discrete (mathematics|structures)|(grundlagen der |einführung in die (?:gewöhnlichen |partiellen )?)?(differentialgleichungen|analysis|lineare algebra|stochastik|statistik|numerik|numerische mathematik)|"
     r"(einführung in die |introduction to )?(calculus|linear algebra|statistics|probability|stochastics|numerical (analysis|mathematics|methods))|numerische (methoden|verfahren|mathematik)|"
     r"wahrscheinlichkeits(rechnung|theorie)|(gewöhnliche |einführung in partielle )?differentialgleichungen|analytische geometrie und lineare algebra|funktionentheorie|funktionalanalysis|kommutative algebra|algebra$|geometrie|differentialgeometrie|(topologie|maßtheorie) und [\w ]*|vektoranalysis|optimierung|(induktive|deskriptive|angewandte|mathematische) statistik|statistische methoden)\b", re.I)
@@ -245,6 +245,77 @@ def _lines(text_path):
             lines[i] = (page, _titled(m[1], ln))
         elif (m := re.match(r"\s*Modul\s{3,}[A-Z]{2,5}\d{4} - (\S.*)", ln)) and any(re.search(r"LV, Kürzel, Titel", x) for _, x in lines[i + 1:i + 3]):  # Stralsund
             lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul\s{3,}(\S.*)", ln)) and re.fullmatch(r"\s*V\d[A-Z]\d+", lines[i + 1][1]):  # Bonn, Mathematik
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.fullmatch(r"\s*Modul [A-Za-z]{2,5}-[A-Z]{1,2}-\d{3} (Wirtschaftsmathematik: Lineare)", ln)):  # Bamberg: Titel bricht nach dem Doppelpunkt um
+            lines[i] = (page, _titled(f"{m[1]} Algebra", ln))
+        elif (m := re.match(r"[a-z]{3}\d{3} - (\S.*)", ln)) and re.match(r"\s*Modulbezeichnung\s{5,}\S", lines[i + 1][1]):  # Oldenburg
+            lines[i] = (page, _titled(m[1], ln))
+            lines[i + 1] = (lines[i + 1][0], "Turnus")
+            for k in range(i + 2, min(i + 7, len(lines))):
+                if re.match(r"\s*Verantwortliche Einrichtung\s", lines[k][1]):
+                    lines[k] = (lines[k][0], "Einrichtung")
+        elif (m := re.match(r"Modul: (\S.*?) \(\d{1,2} Credits\)$", ln)) and re.match(r"\s*(Name im Diploma|Englischer)\s", lines[i + 1][1]):  # Duisburg-Essen, Wirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif i and lines[i - 1][1].strip() == "Modulname laut Prüfungsordnung" and lines[i + 1][1].strip() == "Module title English":  # Duisburg-Essen, Ingenieurwissenschaften
+            lines[i] = (page, _titled(ln, ln))
+            if k := next((k for k in range(i + 5, min(i + 40, len(lines))) if lines[k][1].strip() == "Beschreibung / Inhalt Deutsch"), None):
+                lines[k] = (lines[k][0], "Inhalt")
+                if e := next((e for e in range(k + 1, min(k + 70, len(lines))) if re.match(r"\s*(Beschreibung / Inhalt Englisch|Lernergebnisse / Kompetenzen)", lines[e][1])), None):
+                    lines[e] = (lines[e][0], "Literatur")
+        elif (m := re.match(r"\s*\d\d-\S+\s{10,}(\S.*?)\s{10,}\d{1,2} CP$", ln)) and any("erstmals angeboten" in x for _, x in lines[i + 1:i + 12]):  # Gießen: Titel in der Zeile der Kennung
+            lines[i] = (page, _titled(re.sub(r"\s*\([A-Z]{1,2}\)$", "", m[1]), ln))
+        elif (m := re.match(r"\s*\d\d-\S+.*\s{10,}\d{1,2} CP$", ln)) and any("erstmals angeboten" in x for _, x in lines[i + 1:i + 12]) and (k := next((k for k in range(i - 1, max(0, i - 4), -1) if not re.match(r"\s{20,}\S", lines[k][1]) or re.search(r"\d{2}\.\d{2}\.\d{4}|S\. \d", lines[k][1])), i - 1)) < i - 1:  # Gießen: Titel mittig über Kennung und CP
+            name = " ".join(x.strip() for _, x in lines[k + 1:i])
+            lines[k + 1] = (lines[k + 1][0], _titled(re.sub(r"\s*\([A-Z]{1,2}\)$", "", name.replace("tk", "tik") if "Mathematk" in name else name), lines[k + 1][1]))
+        elif (m := re.match(r"\s*Modul \d\d\s{3,}(\S.*?)\s{5,}\d{1,2} Leistungspunkte$", ln)):  # Koblenz: Modul mit Veranstaltungen, deren Kennungen überall wiederholt werden
+            name = m[1] if not (w := re.match(r"\s*\d\d[A-Z]{2}\d{4}\s{3,}(\S.*?)\s{5,}\S", lines[i + 1][1])) or w[1].startswith("Pflicht") else f"{m[1]} {w[1]}"
+            lines[i] = (page, _titled(name.replace(" / ", " und "), ln))
+            for k in range(i + 1, min(i + 200, len(lines))):
+                if re.match(r"\s*Modul \d\d\s{3,}", lines[k][1]):
+                    break
+                if re.match(r"\s*\d{7} - ", lines[k][1]):
+                    lines[k] = (lines[k][0], "")
+        elif i + 2 < len(lines) and (m := re.match(r"Modul\s{2,}(\S.*?)\s{3,}[A-Z]\S*(?: \S+)?$", ln)) and any(x.startswith("Leistungspunkte / Credit Points:") for _, x in lines[i + 1:i + 5]):  # Helmut-Schmidt-Universität: englischer Titel und Zwischenüberschriften sind keine Module
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 200, len(lines))):
+                if re.match(r"Modul\s{2,}\S.*\s{3,}\S+", lines[k][1]):
+                    break
+                if _title(lines[k][1]):
+                    lines[k] = (lines[k][0], "")
+        elif (m := re.match(r"\s*[A-Z]{2}\d{4}.* - ([A-ZÄÖÜ].*?) \([A-Za-z\d]+\)$", ln)) and re.match(r"Dauer:\s", lines[i + 1][1]):  # Lübeck
+            lines[i] = (page, _titled(m[1], ln))
+        elif i and re.match(r"Modul [A-Z]{2}\d{4}", lines[i - 1][1]) and lines[i + 1][1].strip() == "Dauer":  # Lübeck, eine Webseite je Modul
+            lines[i] = (page, _titled(re.sub(r" \([A-Za-z\d]+\)$", "", ln.strip()), ln))
+        elif (m := re.match(r"\s*Module Name\s{5,}(\S.*)", ln)) and re.match(r"\s*Module Code\s", lines[i + 1][1]):  # Constructor University
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 120, len(lines))):
+                if re.match(r"\s*Module Name\s", lines[k][1]):
+                    break
+                if lines[k][1].strip() == "Module Description":
+                    lines[k] = (lines[k][0], "Content")
+                elif re.match(r"\s*(Usability and Relationship|Intended Learning)", lines[k][1]):
+                    lines[k] = (lines[k][0], "Literature")
+        elif re.match(r"\s*1a\. Modultitel \(deutsch\)", ln):  # Clausthal: nummerierte Felder, Werte jeweils in der Zeile darunter
+            title = re.split(r"\s{3,}", lines[i + 1][1].strip())[0]
+            lines[i + 1] = (page, _titled(re.sub(r"\s*\([A-Z][a-z]+ .*$", "", title), lines[i + 1][1]))
+            for k in range(i + 2, min(i + 110, len(lines))):
+                x = lines[k][1]
+                if re.match(r"\s*1a\. Modultitel", x):
+                    break
+                if re.match(r"\s*3\. Modulverantwortliche", x):
+                    lines[k] = (lines[k][0], "Modulverantwortliche(r)")
+                    lines[k + 1] = (lines[k + 1][0], re.split(r"\s{3,}", lines[k + 1][1].strip())[0])
+                elif m := re.match(r"\s*18a?\. Empf", x):
+                    lines[k] = (lines[k][0], "Inhalte")
+                elif m := re.match(r"(\s*)(?:19a?\. Inhalte|\d\da?\. (?=Medien|Literatur|Sonstiges))", x):
+                    lines[k] = (lines[k][0], x[m.end():])
+        elif (m := re.match(r"\s*MATH-\d{3}: (\S.*?)(?: \((?:Bachelor|Master|LaG|LbS)[^)]*\))?$", ln)) and not re.search(r"\.{4}", ln):  # Osnabrück, Mathematik
+            lines[i] = (page, _titled(m[1], ln))
+            if k := next((k for k in range(i + 1, min(i + 45, len(lines))) if re.match(r"\s*Exemplarische Inhalte\s", lines[k][1])), None):
+                lines[k] = (lines[k][0], re.sub(r"^\s*Exemplarische ", "", lines[k][1]))
+        elif (m := re.match(r"Modulbezeichnung\s{5,}(\S.*)", ln)) and re.match(r"Fachsemester\s", lines[i + 1][1]):  # Düsseldorf, Mathematik
+            lines[i] = (page, _titled(m[1], ln))
         elif ln.strip() == "Modulbezeichnung" and re.match(r"Details :: ", next((x for _, x in lines[:3] if x.startswith("Details")), "")):  # Moduldatenbank der HAW Kiel, eine Seite je Modul
             lines[i + 1] = (lines[i + 1][0], _titled(lines[i + 1][1], lines[i + 1][1]))
     lines = [x for x in lines if x[1]]
@@ -271,6 +342,7 @@ def _title(line: str) -> str | None:
     s = re.sub(r"\s*\(\d[^)]*(SWS|ECTS|CP|LP)[^)]*\)", "", re.split(r"\s{3,}|\s+/\s+", line.strip())[0])
     s = unicodedata.normalize("NFKC", NUMBERING.sub("", s, count=1)).strip(" :*")
     s = re.sub(r" \(\d{5}\)$", "", s)
+    s = re.sub(r"\s*\(erstmalig.*$| \([A-Z][A-Za-z\d]{2,12}KP\d\d\)$", "", s)  # Hildesheim, Lübeck
     s = re.sub(r" \((MAT\d|IB\d*-MI\d|B-[A-Z]{2}-[A-Z]+\d+)\)$", "", s)
     if s.count("(") > s.count(")"):
         s = s[:s.rindex("(")].strip()  # abgeschnittener Klammerzusatz
@@ -317,10 +389,25 @@ def _content(seg):
 
 
 def _ects(seg):
+    if seg and (m := re.match(r"Modul: \S.* \((\d{1,2}) Credits\)$", getattr(seg[0][1], "raw", ""))):  # Duisburg-Essen, Wirtschaft
+        return float(m[1]), seg[0][0], _squash(m[0])[:200]
+    if (i := next((i for i, (_, ln) in enumerate(seg[:14]) if re.match(r"Kreditpunkte\s+Turnus\s+Sprache", ln)), None)) is not None and (m := re.match(r"(\d{1,2})\s{5,}", seg[i + 1][1])):  # Duisburg-Essen, Ingenieurwissenschaften
+        return float(m[1]), seg[i + 1][0], _squash(seg[i + 1][1])[:200]
     if m := next((m for _, ln in seg if (m := re.fullmatch(r"\s*(\d{1,2}(?:,\d)?) Leistungspunkte\s*", ln))), None):  # Kiel, eigene Zeile weit hinten
         return float(m[1].replace(",", ".")), seg[0][0], m[0].strip()
     if (i := next((i for i, (_, ln) in enumerate(seg[:-1]) if re.match(r"WORKLOAD INSGESAMT.*ECTS-LEISTUNGSPUNKTE$", ln)), None)) is not None and (m := re.match(r"\d+\s.*\s(\d{1,2})$", seg[i + 1][1])):
         return float(m[1]), seg[i + 1][0], _squash(m[0])  # Duale Hochschule Baden-Württemberg
+    if i := next((i for i, (_, ln) in enumerate(seg[:14]) if re.match(r"\s*6\. Sprache\s+7\. LP\s", ln)), None):  # Clausthal
+        if m := next((m for _, ln in seg[i + 1:i + 3] if (m := re.match(r"\s*[A-Za-z/ ]+?\s{3,}(\d{1,2})\s{3,}", ln))), None):
+            return float(m[1]), seg[i + 1][0], _squash(m.string)[:200]
+    if x := next(((pg, m) for pg, ln in seg[:6] if (m := re.match(r"Leistungspunkte / Credit Points: (\d{1,2})$", ln))), None):  # Helmut-Schmidt-Universität
+        return float(x[1][1]), x[0], x[1][0]
+    if m := next((m for _, ln in seg[:2] if (m := re.match(r"\s*Modul \d\d\s{3,}\S.*?\s{5,}(\d{1,2}) Leistungspunkte$", getattr(ln, "raw", "")))), None):  # Koblenz
+        return float(m[1]), seg[0][0], _squash(m[0])[:200]
+    if x := next(((pg, m) for pg, ln in seg if (m := re.match(r"\s*LP des Moduls\s{3,}(\d{1,2}) LP", ln))), None):  # Osnabrück, Mathematik
+        return float(x[1][1]), x[0], _squash(x[1][0])
+    if m := next((m for _, ln in seg[:9] if (m := re.match(r"\s*M\.\d{3}\.\d+\s{3,}\d{2,3}\s{3,}(\d{1,2})\s{3,}\d", ln))), None):  # Paderborn
+        return float(m[1]), seg[0][0], _squash(m.string)[:200]
     for i, (page, ln) in enumerate(seg[:40]):
         if m := re.match(r"\s*LP\s{2,}(\d{1,2}(?:[.,]5)?)\s*$", ln) or re.match(r"LP\s{5,}\S", ln) and i + 1 < len(seg) and re.match(r"(\d{1,2})\s{5,}\S", seg[i + 1][1]):
             return float(m[1].replace(",", ".")), page if "LP" in m[0] else seg[i + 1][0], _squash(m[0] if "LP" in m[0] else seg[i + 1][1])[:200]
@@ -385,6 +472,13 @@ def _people(seg, label):
         team = re.findall(r"(((?:(?:Prof|Dr|rer|nat|habil|M|Sc|B|Dipl)\.(?:-\w+\.)?(?:Sc\.)?\s?|Dipl\.-\w+\.? )*)([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w.-]*)* [A-ZÄÖÜ][\w-]+) \(([^)]*)\))", block)
         want = "Dozent" if "dozent" in label else "Inhaltverantwortlicher"
         return seg[k][0], [(ti.strip(), name, full) for full, ti, name, roles in team if want in roles.split(", ")]
+    if "verantwort" in label and (k := next((k for k, (_, ln) in enumerate(seg[:-1]) if re.match(r"\s*Zuständige Personen\s+Modulverantwortung:", ln)), None)) is not None:  # Oldenburg
+        names = [_squash(x) for x in seg[k + 1][1].split(",")]
+        return (seg[k + 1][0], [("", x, x) for x in names if re.fullmatch(r"[A-ZÄÖÜ][\w.-]+(?: [\w.-]+)* [A-ZÄÖÜ][\w-]+", x)][:4]) or None
+    if "verantwort" in label and (k := next((k for k, (_, ln) in enumerate(seg[:14]) if re.match(r"Verantwortung(\s+Lehreinheit)?\s*$", ln)), None)) is not None and k + 1 < len(seg) and any("Modul" in ln for _, ln in seg[:3]):  # Duisburg-Essen
+        if m := re.match(r"((?:von |de |van )?[A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w-]+)?), ([A-ZÄÖÜ][\w-]+(?: [A-ZÄÖÜ][\w.-]*)*)(?:\s{3,}|$)", seg[k + 1][1]):
+            return seg[k + 1][0], [("", f"{m[2]} {m[1]}", m[0].strip())]
+        return None
     # Kiel: „Lehrperson(en)“, darunter je Zeile „Prof. Dr. Neumann, Claus (E-Mail)“
     if (k := next((k for k, (_, ln) in enumerate(seg) if ln.strip() == ("Lehrperson(en)" if "dozent" in label else "Modulverantwortlich(e)")), None)) is not None:
         names = []
@@ -466,7 +560,8 @@ def _people(seg, label):
             found += hits
         found = [(x[0], *(re.sub(r"^Dr\.? |,? Ph\.? ?D?\.?$", "", y) for y in x[1:])) for x in found]
         found = [(x[0], re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[1]), re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[2])) for x in found]
-        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen|Fachbereich|Lehrpersonal|Studienleitung|Fachrichtungsleiter\w*|Lernen|Lehrveranstaltung|Informationen)\b", x[1])]
+        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen|Fachbereich|Lehrpersonal|Studienleitung|Fachrichtungsleiter\w*|Lernen|Lehrveranstaltung|Informationen|Science)\b", x[1])]
+        found = [x for x in found if x[1] not in FIRST_NAMES or x[1] in ("Walter", "Werner", "Ludwig", "Hermann", "Frank", "Franz", "Simon", "Paul", "Peter", "Otto", "Karl")]  # Vorname allein: der Nachname steht in der nächsten Zeile
         if not found and i:  # mittig gesetzte Beschriftung: Name in der Zeile darüber
             found = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(seg[i - 1][1])]
         if found:
