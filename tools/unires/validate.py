@@ -117,7 +117,7 @@ def validate(con, uni: dict) -> dict:
     for c in con.execute("SELECT description FROM conflicts WHERE university_id=? AND status='open'", (uid,)):
         warnings.append(f"Offener Konflikt: {c[0]}")
     from .exam_dates import in_period, listing
-    dates = listing(con, "e.university_id=?", (uid,))
+    dates = [e for e in listing(con, "e.university_id=?", (uid,)) if e["review"] != "rejected"]
     for e in dates:
         ref = f"Termin d{e['id']} {e['title']} {e['date'] or 'ohne Datum'}"
         for s in e["sources"]:
