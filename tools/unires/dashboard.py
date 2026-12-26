@@ -115,6 +115,8 @@ class Handler(BaseHTTPRequestHandler):
         con = connect()
         try:
             fn(con)
+        except (BrokenPipeError, ConnectionResetError):  # Seite vor dem Ende geschlossen oder neu geladen
+            pass
         except (store.UserError, ValueError, KeyError) as e:
             self._json({"error": str(e)}, 400)
         finally:

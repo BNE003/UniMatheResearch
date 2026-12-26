@@ -3,6 +3,7 @@
   .venv/bin/python -I scripts/logos.py            fehlende Logos laden
   .venv/bin/python -I scripts/logos.py --dry      nur Zuordnung anzeigen
 Zuordnung über die Website der Hochschule, bei mehreren Treffern über den Namen. Ablage: catalog/logos (nur lokal).
+Ohne Treffer bei Wikidata: Dateinamen der deutschen Wikipedia in config/logo_files.json, sie gehen immer vor.
 Von Hand ergänzte Einträge in catalog/logos/logos.json bleiben erhalten.
 """
 import io
@@ -47,14 +48,14 @@ def info(files: list[str]) -> dict:
     """Lizenz, Urheber und Adressen je Datei, bis zu 50 auf einmal."""
     out = {}
     for i in range(0, len(files), 50):
-        r = WEB.get("https://commons.wikimedia.org/w/api.php", timeout=60, params={"action": "query", "format": "json", "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
-                    "titles": "|".join("File:" + f for f in files[i:i + 50])})
+        r = WEB.get("https://de.wikipedia.org/w/api.php", timeout=60, params={"action": "query", "format": "json", "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+                    "titles": "|".join("Datei:" + f for f in files[i:i + 50])})
         r.raise_for_status()
         q = r.json()["query"]
         back = {n["to"]: n["from"] for n in q.get("normalized", [])}
         for p in q["pages"].values():
             if p.get("imageinfo"):
-                out[back.get(p["title"], p["title"])[5:]] = p["imageinfo"][0]
+                out[back.get(p["title"], p["title"]).split(":", 1)[1]] = p["imageinfo"][0]
     return out
 
 
@@ -97,6 +98,8 @@ def main() -> None:
         hits = [f for f in found if f["host"] == host(u["website"] or "")] or [f for f in found if words(f["name"]) == words(u["name"])]
         if hits:  # Name am ähnlichsten, dann Vektorgrafik, dann neueste Jahreszahl im Dateinamen
             pick[u["slug"]] = max(hits, key=lambda f: (len(words(f["name"]) & words(u["name"])), f["file"].lower().endswith(".svg"), max(re.findall(r"20\d\d", f["file"]) or ["0"])))
+    fixed = json.loads((ROOT / "config" / "logo_files.json").read_text(encoding="utf-8"))
+    pick |= {u["slug"]: {"name": u["name"], "file": fixed[u["slug"]]} for u in todo if u["slug"] in fixed}
     meta = info(sorted({p["file"] for p in pick.values()}))
     for slug, p in pick.items():
         m = meta.get(p["file"])

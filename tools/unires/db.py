@@ -129,6 +129,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_entity ON evidence(entity_type, entity_id
 CREATE INDEX IF NOT EXISTS ix_topic_evidence ON topic_evidence(module_id, topic_id);
 CREATE TABLE IF NOT EXISTS gap_status(
   topic_id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_exams_module ON exams(module_id);
 CREATE INDEX IF NOT EXISTS ix_exam_dates ON exam_dates(date);
 CREATE INDEX IF NOT EXISTS ix_sources_uni ON sources(university_id, status);
 """

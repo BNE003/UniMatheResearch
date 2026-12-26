@@ -5,6 +5,7 @@ Der Textvergleich zeigt zusätzlich, ob sich die Beschreibung geändert hat (Ver
 """
 import json
 import re
+from functools import lru_cache
 
 from rapidfuzz import fuzz
 
@@ -105,14 +106,24 @@ def document_groups(con, doc_ids: set[int]) -> dict[int, int]:
 
 def module_groups(con) -> dict[int, int]:
     """Modul -> stellvertretendes Modul. Wörtlich gleiche Beschreibungen zählen bei Auswertungen über Module nur einmal."""
-    latest, out = {}, {}
+    latest = {}
     for r in con.execute("SELECT module_id,text,semester FROM description_versions ORDER BY module_id,id"):
         latest[r["module_id"]] = r["text"]
-    reps = []
-    for mid, t in latest.items():
+    return dict(_groups(tuple(latest.items())))
+
+
+@lru_cache(maxsize=2)
+def _groups(latest: tuple) -> dict[int, int]:
+    """Der Vergleich aller Paare dauert einige Sekunden. Solange sich keine Beschreibung ändert, gilt das letzte Ergebnis."""
+    out, reps, cut = {}, [], COPY - .5  # wie similarity(), das rundet. Mit Schwelle bricht der Vergleich früh ab und bleibt exakt.
+    for mid, t in latest:
         # Zu kurze oder leere Texte beweisen keine Übernahme.
-        rep = next((k for k in reps if similarity(latest[k], t) >= COPY), None) if len(t) >= MIN_CHARS else None
+        if len(t) < MIN_CHARS:
+            out[mid] = mid
+            continue
+        by_word = " ".join(sorted(t.split()))
+        rep = next((k for k, a, b in reps if fuzz.ratio(a, t, score_cutoff=cut) or fuzz.ratio(b, by_word, score_cutoff=cut)), None)
         out[mid] = rep or mid
         if not rep:
-            reps.append(mid)
+            reps.append((mid, t, by_word))
     return out

@@ -229,8 +229,9 @@ def find(con, uni: dict, url: str, **f) -> dict:
 
 
 def finds(con, module_id: int, types=tuple(EXAMS) + tuple(MATERIAL)) -> list[dict]:
-    got = rows(con, f"SELECT DISTINCT s.id,s.url,s.title,s.type,s.lecturer,s.semester,s.access,s.note,s.status,s.document_id FROM sources s LEFT JOIN exams x ON x.source_id=s.id "
-                    f"LEFT JOIN topic_evidence t ON t.source_id=s.id AND t.kind<>'other_institution' WHERE (s.module_id=? OR x.module_id=? OR t.module_id=?) AND s.type IN ({','.join('?' * len(types))})",
+    # Drei einzelne Abfragen über Indizes statt eines Verbunds über alle Quellen, sonst lädt das Dashboard bei über 1.000 Modulen sekundenlang
+    got = rows(con, f"SELECT s.id,s.url,s.title,s.type,s.lecturer,s.semester,s.access,s.note,s.status,s.document_id FROM sources s WHERE s.id IN "
+                    f"(SELECT id FROM sources WHERE module_id=? UNION SELECT source_id FROM exams WHERE module_id=? UNION SELECT source_id FROM topic_evidence WHERE module_id=? AND kind<>'other_institution') AND s.type IN ({','.join('?' * len(types))}) ORDER BY s.id",
                (module_id, module_id, module_id, *types))
     for s in got:
         s["access"] = s["access"] or "metadata_only"
