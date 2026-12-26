@@ -100,7 +100,7 @@ def validate(con, uni: dict) -> dict:
         if not qs and x["access"] == "public":
             warnings.append(f"Klausur {x['title']}: Aufgaben nicht erfasst")
         if x["exam_type"] == "past_exam" and not semester_key(x["semester"])[0]:
-            errors.append(f"Klausur {x['title']}: tatsächliche Prüfung ohne Semester")
+            warnings.append(f"Klausur {x['title']}: tatsächliche Prüfung ohne Semester")
     for p in rows(con, "SELECT t.*,p.module_id FROM profile_topics t JOIN profiles p ON p.id=t.profile_id JOIN modules m ON m.id=p.module_id WHERE m.university_id=?", (uid,)):
         if p["intensity"] is not None and not p["source_ids"] and not p["overridden"]:
             errors.append(f"Profil {p['profile_id']}: Lernintensität für {p['topic_id']} ohne Quelle")

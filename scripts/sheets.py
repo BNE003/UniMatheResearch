@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from unires import config  # noqa: E402
 from unires.db import connect, rows, tx  # noqa: E402
 from unires.extract import extract_links, load_text  # noqa: E402
-from unires.papers import grouped, tasks  # noqa: E402
+from unires.papers import _heading, _plain, ensure_lecturer, grouped, tasks  # noqa: E402
 from unires.store import check_quote, save  # noqa: E402
 
 con = connect()
@@ -32,8 +32,10 @@ def load(job):
 
 def topics(pages):
     """Themen des Blatts: in wie vielen Aufgaben sie vorkommen, mit Fundstelle."""
-    text = [{"page": p["page"], "text": re.sub(r"(?m)^(\s*Aufgabe\s+\d+)\b[ .:]*(.*)$", r"\1 (1 Punkte) \2", p["text"])} for p in grouped(pages)]
-    count, first, found = Counter(), {}, tasks(text)
+    head = r"(?m)^\s*(Platz|Präsenz)?(?:Haus|Übungs|Zusatz|Vortrags)?(?:[Aa]ufgabe|Problem|Exercise|Übung)\s+(?:[A-Z]?\d+\.)?[A-Z]?(\d{1,2})\b[ .:]*(.*)$"
+    # Präsenzaufgaben zählen ab 51, damit sie die Hausaufgaben mit derselben Nummer nicht verdecken
+    text = [{"page": p["page"], "text": re.sub(head, lambda m: f"Aufgabe {int(m[2]) + 50 * bool(m[1] == 'Präsenz' and int(m[2]) < 49)} (1 Punkte) {m[3]}", _heading(p["text"]))} for p in grouped(pages)]
+    count, first, found = Counter(), {}, max(tasks(text), tasks(_plain(pages, sheet=True)), key=len)  # sonst nur „1. … 2. …“
     for t in found:
         for x in t["topics"]:
             count[x["topic"]] += 1
@@ -47,7 +49,7 @@ for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         slug, module, who, sem, page, pattern = ln.strip().split("|", 5)
         links = extract_links((config.DOCUMENTS / rows(con, DOC, (page,))[0]["path"]).read_bytes(), page)
         hit = {x["url"]: x["text"] for x in links if re.search(pattern.removeprefix("url:"), x["url" if pattern.startswith("url:") else "text"])}
-        solved = [u for u, t in hit.items() if re.search(r"l(ö|oe|ö)sung|beurteilung", t, re.I)]
+        solved = [u for u, t in hit.items() if re.search(r"l(ö|oe|ö)sung|beurteilung|solution|_lsg|-lsg|\\bml\\b", t + " " + u.rsplit("/", 1)[-1], re.I)]
         jobs.append((slug, module, who, sem, [u for u in hit if u not in solved], len(solved)))
 with ThreadPoolExecutor(4) as ex:
     list(ex.map(load, [(j[0], j[4]) for j in jobs if j[4]]))
@@ -64,12 +66,15 @@ for slug, module, who, sem, urls, solved in jobs:
         seen.update(i["topic"] for i in items)
         docs.append(d[0])
         if items:
-            records.append({"type": "topics", "module": module, "source": u, "kind": "exercise_sheet", "lecturer": who, "semester": sem, "items": items})
+            records.append({"type": "topics", "module": module, "source": u, "kind": "exercise_sheet", **({"semester": sem} if sem[:2] in ("Wi", "So") else {}), "items": items})
     print(f"## {module} | {who} | {sem} | {len(docs)} Blätter, {total} Aufgaben, {solved} Lösungen vorhanden\n  " + " ".join(f"{k}:{v}" for k, v in seen.most_common()))
     if len(sys.argv) > 2 and records:
+        uni = rows(con, "SELECT * FROM universities WHERE slug=?", (slug,))[0]
+        if known := next((x for d in docs[:3] if (x := ensure_lecturer(con, uni, d, who))), None):
+            records = [r | {"lecturer": known} for r in records]
         r = save(con, json.dumps({"university": slug, "records": records}, ensure_ascii=False))
         with tx(con):
             for d in docs:
-                con.execute("UPDATE documents SET semester=?,quality='official_lecturer' WHERE id=?", (sem, d["document_id"]))
+                con.execute("UPDATE documents SET semester=COALESCE(?,semester),quality='official_lecturer' WHERE id=?", (sem if sem[:2] in ("Wi", "So") else None, d["document_id"]))
                 con.execute("UPDATE sources SET status='analyzed' WHERE id=?", (d["id"],))
         print("  gespeichert", r["warnings"][:3])

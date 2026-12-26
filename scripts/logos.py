@@ -4,6 +4,7 @@
   .venv/bin/python -I scripts/logos.py --dry      nur Zuordnung anzeigen
 Zuordnung über die Website der Hochschule, bei mehreren Treffern über den Namen. Ablage: catalog/logos (nur lokal).
 Ohne Treffer bei Wikidata: Dateinamen der deutschen Wikipedia in config/logo_files.json, sie gehen immer vor.
+Fehlt dort eines: Adressen von den Startseiten der Hochschulen in config/logo_sites.json, laden mit --sites. Diese Logos haben keine freie Lizenz.
 Von Hand ergänzte Einträge in catalog/logos/logos.json bleiben erhalten.
 """
 import io
@@ -86,11 +87,45 @@ def save(slug: str, mime: str, data: bytes) -> dict:
     return {"png": f"{slug}.png"}
 
 
+LIGHT = {"berlin-international-university-of-applied-sciences", "constructor-university", "hochschule-macromedia", "katholische-stiftungshochschule-muenchen", "touro-university-berlin"}  # helle Logos, nur auf dunklem Grund lesbar
+
+
+def on_dark(slug: str) -> None:
+    from PIL import Image
+    im = Image.open(OUT / f"{slug}.png").convert("RGBA")
+    m = round(im.width * .08)
+    bg = Image.new("RGBA", (im.width + 2 * m, im.height + 2 * m), (38, 38, 38, 255))
+    bg.alpha_composite(im, (m, m))
+    bg.save(OUT / f"{slug}.png")
+
+
+def sites(known: dict, index: Path) -> None:
+    """Logos direkt von der Hochschule: Bild auf ihrer eigenen Website, Nutzungsrecht ungeklärt."""
+    for slug, url in json.loads((ROOT / "config" / "logo_sites.json").read_text(encoding="utf-8")).items():
+        if slug in known:
+            continue
+        try:
+            r = WEB.get(url, timeout=30)
+            r.raise_for_status()
+            mime = "image/svg+xml" if b"<svg" in r.content[:3000] else r.headers.get("content-type", "")
+            known[slug] = {**save(slug, mime, r.content), "source": url, "license": "ungeklärt, Logo von der Website der Hochschule", "licenseUrl": None, "author": None,
+                           "attributionRequired": False, "trademark": True, "fetched": date.today().isoformat()}
+            if slug in LIGHT:
+                on_dark(slug)
+                known[slug]["background"] = "dark"
+            index.write_text(json.dumps(known, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+        except (requests.RequestException, OSError, subprocess.CalledProcessError) as e:
+            print("nicht geladen:", slug, type(e).__name__, str(e)[:120])
+    print("Mit Logo:", len(known))
+
+
 def main() -> None:
     dry = "--dry" in sys.argv
     OUT.mkdir(parents=True, exist_ok=True)
     index = OUT / "logos.json"
     known = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+    if "--sites" in sys.argv:
+        return sites(known, index)
     unis = rows(connect(), "SELECT slug,name,website FROM universities ORDER BY slug")
     todo, found = [u for u in unis if u["slug"] not in known], wikidata()
     pick = {}

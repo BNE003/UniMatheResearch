@@ -646,6 +646,34 @@ class FormatTests(unittest.TestCase):
         self.assertIn("Aufgabe 2 (12 Punkte)", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n (12 Punkte)\n"))[0]["text"])
         self.assertNotIn("Aufgabe 1 (8", _points_below(page("Aufgabe 1\nText\n (8 Punkte)\nAufgabe 2\nText\n"))[0]["text"])
 
+    def test_plain_headings_without_points(self):
+        from unires.papers import _plain, tasks
+        page = lambda *t: [{"page": i + 1, "text": x} for i, x in enumerate(t)]
+        nums = lambda pages: [(t["number"], t["points"]) for t in tasks(_plain(pages))]
+        self.assertEqual(nums(page("Aufgabe 1 2 3\nAufgabe A1. Berechnen Sie die Determinante.\nProblem 2 (2+3 points): Eigenwerte\nAufgabe 3\nTaylorpolynom")), [("1", 0), ("2", 5), ("3", 0)])
+        self.assertEqual(nums(page("Aufgabe I.1\nEigenwerte\nAufgabe I.2\nDeterminante\nAufgabe II.1 Taylorpolynom")), [("1", 0), ("2", 0), ("3", 0)])
+        self.assertEqual(nums(page("1. Eigenwerte\n2. Determinante\n3. Taylorpolynom")), [])  # nur drei nummerierte Zeilen genügen nicht
+        listing = "1. Eigenwerte\n2. Determinante\n3. Taylorpolynom\n4. Gradient"
+        self.assertEqual(len(nums(page(listing, "", "1. a) Fourierreihe\n2. Laplace-Transformation\n5. Rang"))), 4)  # angehängte Lösungen zählen nicht
+
+    def test_sheet_numbering_continues(self):
+        from unires.papers import _plain, tasks
+        count = lambda t: len(tasks(_plain([{"page": 1, "text": t}], sheet=True)))
+        self.assertEqual(count("3. Übungsblatt\n1. (Cauchy-Riemann)\n2. (Potenzreihen)\n3. (Residuen)"), 3)
+        self.assertEqual(count("Ü19. Matrizen\nÜ20. (a) Rang\nH21 Basis"), 3)
+        self.assertEqual(count("2.3. Gradient\n2.4. Taylorpolynom\n2.5. Stetigkeit"), 3)
+
+    def test_lecturer_on_cover(self):
+        from unires.papers import cover_lecturer
+        for text, name in (("TU Musterstadt\nDoz.: A. Muster-Beispiel, B. Zweite\nAss.: C. Dritte\n", "A. Muster-Beispiel"), ("Institut für Mathematik\nB. Beispiel   17. Juli 2019\n", "B. Beispiel"),
+                           ("Prof. Dr. rer. nat. Anna Muster, Dr. B. Zweite\n", "Anna Muster"), ("Ass.: C. Dritte\nName: Vorname:\nAufgabe 1\n", None)):
+            self.assertEqual(cover_lecturer(HarvestTests.text(self, text)), name)
+
+    def test_points_at_end_of_named_task(self):
+        from unires.papers import _heading, _points_below, tasks
+        pages = [{"page": 1, "text": _heading("A1) (Extremwertaufgabe)\nHesse-Matrix\n   (4+4=8 Punkte)")}, {"page": 2, "text": _heading("A2) (Kurvenintegrale)\nVektorfeld\n   (9 Punkte)")}]
+        self.assertEqual([(t["number"], t["points"], t["page"]) for t in tasks(_points_below(pages))], [("1", 8, 1), ("2", 9, 2)])
+
     def test_points_from_cover_table(self):
         from unires.papers import _points_from_cover, tasks
         text = "Aufgaben      max. Punktzahl     erreichte Punktzahl\n   1     Grenzwerte     12\n   2     Extremwerte     13\n   3\nPunktzahl Gesamt:     25\n" \

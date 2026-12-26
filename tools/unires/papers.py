@@ -34,6 +34,7 @@ SEVERAL_LABEL = {"multivariable_extrema": "Extremstellen mehrerer Veränderliche
 def _heading(text: str) -> str:
     """„1. Aufgabe (Komplexe Zahlen)      (3 Punkte)“ in die Form „Aufgabe 1 (Komplexe Zahlen) (3 Punkte)“ bringen."""
     text = re.sub(r"(?m)^[ \t]*(\d{1,2})\.[ \t]*(\(\d{1,2}(?:[.,]\d)? Punkte?\))", r"Aufgabe \1 \2", text)  # „1. (9.5 Punkte)“ (Kassel)
+    text = re.sub(r"(?m)^[ \t]*A(\d{1,2})\)[ \t]+\(([^()\n]*(?:\([^()\n]*\))?[^()\n]*)\)[ \t]*$", r"Aufgabe \1", text)  # „A1) (Kurvenintegrale)“, Punkte am Ende (Erlangen)
     return re.sub(r"(?m)^[ \t]*(\d{1,2}) ?\.[ \t]*Aufgabe\b[ \t:]*([^\n]*)", lambda m: f"Aufgabe {m[1]} " + re.sub(r"[ \t]{2,}", " ", m[2]), text)
 
 
@@ -42,15 +43,15 @@ def _points_below(pages: list[dict]) -> list[dict]:
     head = r"(?m)^[ \t]*Aufgabe[ \t]+(\d{1,2})[ \t:.]*$"
     if any(TASK.search(p["text"]) for p in pages) or not any(re.search(head, p["text"]) for p in pages):
         return pages
-    whole = "\f".join(p["text"] for p in pages)
+    whole = "\f\n".join(p["text"] for p in pages)
     marks = list(re.finditer(head, whole))
     for i, m in reversed(list(enumerate(marks))):
         body = whole[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(whole)]
-        pts = re.findall(r"(?m)^[ \t]*\((\d{1,3}) Punkte\)[ \t]*$", body)
+        pts = re.findall(r"(?m)^[ \t]*\((?:[\d+ ]+=[ ]*)?(\d{1,3}) Punkte\)[ \t\f]*$", body)
         if len(pts) != 1:
             return pages  # ohne Punkte zu jeder Aufgabe wäre die Auswertung lückenhaft
         whole = f"{whole[:m.start()]}Aufgabe {m[1]} ({pts[0]} Punkte){whole[m.end():]}"
-    return [p | {"text": x} for p, x in zip(pages, whole.split("\f"))]
+    return [p | {"text": x} for p, x in zip(pages, whole.split("\f\n"))]
 
 
 def _points_from_cover(pages: list[dict]) -> list[dict]:
@@ -163,9 +164,55 @@ def tasks(pages: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+PLAIN = (r"[ \t]*(?:Name:[ \t]+)?(?:Aufgabe|Problem|Exercise)[ \t]+(?:[IVX]+\.\d{1,2})\b",  # „Aufgabe II.3“, durchgehend gezählt (Aachen)
+         r"[ \t]*(?:Name:[ \t]+)?(?:Aufgabe|Problem|Exercise)[ \t]+[A-H]?(\d{1,2})(?![\d/]| ?[-–] ?\d)",
+         r"[ \t]*\((\d{1,2})\)[ \t]+(?=\S)", r"[ \t]*\d{1,2}\.(\d{1,2})\.[ \t]+(?=[A-ZÄÖÜ])", r"[ \t]*(\d{1,2})[.)](?![\d)])[ \t]*")
+
+
+SHEET = (r"[ \t]*[ÜHVAZ][ ]?(\d{1,3})[*.]?[ \t]+(?=\S)", r"(\d{1,2})(?=[ \t]*$|[ \t]{2})")  # „Ü13  (a) …“ (Dresden), Nummer allein am linken Rand (Bonn)
+
+
+def _plain(pages: list[dict], sheet: bool = False) -> list[dict]:
+    """Überschriften ohne lesbare Punkte, nur wenn sonst keine Aufgabe erkannt ist. Gezählt wird lückenlos ab 1, Punkte bleiben 0 (unbekannt).
+
+    Übungsblätter (sheet) zählen oft über das Semester weiter, dort gilt die erste Nummer als Anfang.
+    Beginnt die Zählung nach der letzten Aufgabe neu (angehängte Lösungen), endet der Text dort."""
+    if any(TASK.search(p["text"]) for p in pages):
+        return pages
+    for k, form in enumerate(PLAIN + SHEET * sheet):
+        n, out, ended, base = 0, [], False, 0
+        for p in pages:
+            rows = []
+            for ln in p["text"].split("\n"):
+                m = None if ended else re.match(form, ln)
+                if m and re.match(r"[ \t]*(?:\d{1,2}[ \t]+){2,}\d{1,2}[ \t]*$", ln[m.end():]):
+                    m = None  # Kopfzeile der Punktetabelle
+                if m and re.match(rf"[. ]*(?:(?:U[̈¨]|Ü)[ ]*bung|Uebung|Blatt|Aufgabenblatt|Serie|Tutorium|Vorlesung|{'|'.join(MONTHS)})", ln[m.end():]):
+                    m = None  # „3. Übungsblatt“, „7. November“
+                if m and sheet and k and not n:
+                    base = int(m[1]) - 1
+                if m and (k == 0 or int(m[1]) == base + n + 1):
+                    n += 1
+                    rest = ln[m.end():].lstrip(" .:")
+                    pts = re.match(r"\((\d{1,2}(?:[ ]?[+,][ ]?\d{1,2})*)(?:[ ]?=[ ]?\d+)?[ ]*(?:Punkte|Punkt|points|PUNKTE|Pkt\.?|P\.?)?\)", rest)
+                    total = sum(map(int, re.findall(r"\d+", pts[1]))) if pts else 0
+                    ln = f"Aufgabe {n} ({total} Punkte) {rest}"
+                elif m and k and int(m[1]) == 1 and n >= 4 and (p["page"], len(rows)) > (last[0] + 1, 0):
+                    ended = True
+                if ended:
+                    break
+                if ln.startswith(f"Aufgabe {n} ("):
+                    last = (p["page"], len(rows))
+                rows.append(ln)
+            out.append(p | {"text": "\n".join(rows)})
+        if n >= (2 if k < 2 else 3 if sheet else 4):
+            return out
+    return pages
+
+
 def read(text_path: str) -> dict:
     from .extract import load_text
-    pages = _points_from_cover(_points_below(_numbered([p | {"text": _heading(p["text"])} for p in load_text(text_path)])))
+    pages = _plain(_points_from_cover(_points_below(_numbered([p | {"text": _heading(p["text"])} for p in load_text(text_path)]))))
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}|Feburuar) (20\d\d)", head)  # der Tippfehler steht so auf einer Klausur der HTW Dresden
@@ -174,39 +221,88 @@ def read(text_path: str) -> dict:
     d = d or (n and [n[0].strip()])
     if not term and (s := re.search(r"(Winter|Sommer)semester\s+(20\d\d)(?:\s?/\s?(?:20)?(\d\d))?", head)) and (s[1] == "Sommer" or s[3]):
         term = f"WiSe {s[2]}/{s[3]}" if s[1] == "Winter" else f"SoSe {s[2]}"
+    if not term and (s := re.search(r"\b(WiSe|WS|SoSe|SS) ?(?:20)?(\d\d)(?: ?/ ?(?:20)?(\d\d))?(?!\d)", head)) and (s[1][0] == "S" or s[3]):  # „WS 2011/2012“, „SoSe 2024“
+        term = f"WiSe 20{s[2]}/{s[3]}" if s[1][0] == "W" else f"SoSe 20{s[2]}"
     return {"semester": term, "date": d and d[0],
             "examiners": line(r"Prüfer(?:in|innen)?:?[ \t]+(\S.*)"), "programs": line(r"Studiengang:?[ \t]+(\S.*)"), "duration": line(r"Bearbeitungszeit:?[ \t]+(\d+) ?Min") or line(r"Bearbeitungszeit für die Klausur beträgt (\d+) Min") or line(r"Klausurdauer:[ \t]+(?:2 x )?(\d+) min") or line(r"(?:Sie haben (?:zwei Stunden \(= )?|Dauer:?[ \t]+)(\d+) ?Min"),
             "points": line(r"(?:Gesamtpunktzahl|Punktzahl Gesamt):[ \t]+(\d+)") or line(r"(?m)Punkte:[ \t]+(\d+)[ \t]*$") or line(r"(?:im Total|insgesamt|maximal|Klausur sind)\s+(\d{2,3})\s+Punkte") or line(r"mindestens\s+\d+\s+von\s+(\d{2,3})\s+Punkten") or line(r"\d+\s+von\s+(\d{2,3})\s+Punkten\s+bestanden") or line(r"sind\s+\d+/(\d{2,3})\s+Punkte\s+hinreichend"), "aids": line(r"Zugelassene Hilfsmittel:?[ \t]*(\S.*)"), "tasks": tasks(pages)}
 
 
-def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False, only: str | None = None) -> str:
+def cover_lecturer(text_path: str) -> str | None:
+    """Lehrperson vom Kopf der Klausur: „Doz.: A. Muster-Beispiel, …“, sonst die erste Zeile, die mit einem Titel beginnt. Assistenz zählt nicht."""
+    from .extract import load_text
+    lines = [x for x in unicodedata.normalize("NFKC", load_text(text_path)[0]["text"]).split("\n") if x.strip()][:14]
+    name = r"((?:[A-ZÄÖÜ](?:\.|[a-zäöüß]+)[- ]?){1,3}[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?)"
+    title = r"(?:(?:apl\. ?)?Prof\.|PD|Priv\.-Doz\.|Dr\.)[ ]*(?:(?:Dr\.|rer\.|nat\.|habil\.|h\. ?c\.)[ ]*)*"
+    for form in (rf"\s*(?:Doz|Dozent|Dozentin|Dozierende)\.?:[ ]*(?:{title})?{name}(?![\w-])", rf"\s*{title}{name}(?![\w-])",
+                 rf".*\b(?:Universität|Institut|TU)\b.*?[ ]{title}{name}[ ]*$", rf"\s*(?=[A-ZÄÖÜ]\.){name}(?:, [^\d]*)?[ ]+\d{{1,2}}\.[ ]?(?:\d{{1,2}}\.|{'|'.join(MONTHS)})"):  # „G. Muster   17. Juli 2019“
+        for x in lines:
+            if m := re.match(form, x):
+                return re.sub(r"\s+", " ", m[1]).strip()
+    return None
+
+
+def ensure_lecturer(con, uni: dict, src: dict, name: str | None) -> str | None:
+    """Lehrperson der Klausur oder des Blatts. Unbekannte werden angelegt, wenn das Dokument sie mit Vornamen oder Initialen nennt, sonst None."""
+    from .extract import load_text
+    from .store import check_quote, find_lecturer, save
+    if not name or find_lecturer(con, uni["id"], name):
+        return name or None
+    last = name.split()[-1]
+    head = unicodedata.normalize("NFKC", "\n".join(p["text"] for p in load_text(src["text_path"])[:1]))
+    title = r"(?:(?:apl\.|Prof\.|PD|Priv\.-Doz\.|Dr\.|rer\.|nat\.|habil\.|h\.|c\.|Professor)[ ]*)+"
+    m = re.search(rf"({title})?((?:[A-ZÄÖÜ](?:\.|[a-zäöüß]+)[- ]*){{1,3}}{re.escape(last)})\b", head)
+    if not m or name[0] != m[2][0] and len(name.split()) > 1:
+        return None
+    full = name if len(name.split()) > 1 and len(name.split()[0].rstrip(".")) > 1 else re.sub(r"\s+", " ", m[2]).strip()
+    quote = re.sub(r"\s+", " ", m[0]).strip()
+    if check_quote(src["text_path"], 1, quote)[0] != "passed":
+        return None
+    if not find_lecturer(con, uni["id"], full):
+        save(con, json.dumps({"university": uni["slug"], "records": [{"type": "lecturer", "name": full, "evidence": [{"fields": ["name"], "source": src["url"], "page": 1, "quote": quote}]}]}, ensure_ascii=False))
+    return full
+
+
+def analyse(con, uni: dict, src: dict, module: str, programs: list[str] | None = None, lecturer: str | None = None, exam_type: str = "past_exam", title: str | None = None, dry: bool = False, only: str | None = None, semester: str | None = None) -> str:
     """Eine Klausur auswerten und speichern. Verworfen wird, was sich nicht selbst bestätigt (Punktsumme, Themen)."""
     from .extract import load_text
     from .store import check_quote, save
     e = read(src["text_path"])
+    e["semester"] = e["semester"] or semester  # sonst laut Seite, auf der die Klausur verlinkt ist
     if only:  # eine Datei enthält die Klausuren zweier Module, z. B. Aufgaben 1-4 und 5-8
         whole, lo, hi = sum(t["points"] for t in e["tasks"]), *map(int, only.split("-"))
         e["tasks"] = [t for t in e["tasks"] if lo <= int(t["number"]) <= hi]
         part = sum(t["points"] for t in e["tasks"])
         if e["points"] and float(e["points"][0]) in (whole, part, whole - part):
             e["points"] = (f"{part:g}", e["points"][1])
-    total, pts = sum(t["points"] for t in e["tasks"]), e["points"] and float(e["points"][0])
+    total, pts = sum(t["points"] or 0 for t in e["tasks"]), e["points"] and float(e["points"][0])
     if pts and (z := re.search(r"insgesamt\s+\d+\s+Punkte\D{0,5}(\d{1,2}) davon sind Zusatzpunkte", load_text(src["text_path"])[0]["text"])) and total == pts - int(z[1]):
         pts = total  # Zusatzpunkte sind keiner Aufgabe zugeordnet
+    for t in e["tasks"]:
+        t["points"] = t["points"] or None
     qs = [t for t in e["tasks"] if t["topics"]]
     lost = [t["number"] for t in e["tasks"] if not t["topics"]]
     line = f"{src['id']} {src['url'].rsplit('/', 1)[-1]} | {e['semester']} | {len(qs)}/{len(e['tasks'])} Aufgaben | {total:g}/{pts or 0:g} P. | " + " · ".join(f"{t['number']}:" + ",".join(x["topic"] for x in t["topics"] if x["role"] == "main") for t in qs)
     if not qs:
         return line + " | NICHT GESPEICHERT: keine Aufgabe erkannt"
-    if pts and abs(total - pts) > 2:
+    if pts and total and abs(total - pts) > 2:
         return line + " | NICHT GESPEICHERT: Punktsumme passt nicht"
     if dry:
         return line
+    lecturer = ensure_lecturer(con, uni, src, lecturer) or ensure_lecturer(con, uni, src, cover_lecturer(src["text_path"]))
     name = title or f"Klausur {module}" + (f", {e['date']}" if e["date"] else "")
+    same = con.execute("SELECT e.id FROM exams e JOIN modules m ON m.id=e.module_id WHERE m.university_id=? AND (m.name=? OR m.code=?) AND e.title=? AND e.exam_type=? AND e.semester IS ? AND e.source_id<>?",
+                       (uni["id"], module, module, name, exam_type, e["semester"], src["id"])).fetchone()
+    if same:  # zweite Klausur ohne eigenes Datum im selben Semester, etwa die Nachklausur
+        name += f" ({src['url'].rsplit('/', 1)[-1][:60]})"
     ok = lambda q: q and check_quote(src["text_path"], 1, q)[0] == "passed"
     ev = [{"fields": [f], "source": src["url"], "page": 1, "quote": q} for f, q in (("semester", e["date"]), ("duration_min", e["duration"] and e["duration"][1]), ("points", e["points"] and e["points"][1]), ("aids", e["aids"] and e["aids"][1][:290]), ("lecturer", e["examiners"] and e["examiners"][1] if lecturer else None)) if ok(q)]
     if not ev and (h := re.search(r"Aufgabe\s+\d{1,2}[^\n]{0,40}?\d+\s*Punkte?\)?", "\n".join(p["text"] for p in load_text(src["text_path"])))):  # kein Deckblatt
         ev = [{"fields": ["title"], "source": src["url"], "page": qs[0]["page"], "quote": re.sub(r"\s+", " ", h[0])}]
+    if not ev:  # Überschrift ohne Punkte: die Zeile, die das Dokument als Klausur ausweist, sonst die erste
+        first = [re.sub(r"\s+", " ", x).strip()[:200] for x in load_text(src["text_path"])[0]["text"].split("\n")]
+        first = sorted((x for x in first if len(x) > 8), key=lambda x: not re.search("klausur|exam|test", x, re.I))
+        ev = [{"fields": ["title"], "source": src["url"], "page": 1, "quote": q} for q in first if ok(q)][:1]
     seen = {}  # Themenbeleg: nur der Fachbegriff als Zitat, nie der Aufgabentext
     for t in qs:
         words = t.pop("words")
