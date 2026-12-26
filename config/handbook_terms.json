@@ -1,7 +1,7 @@
 {
  "hinweis": "Begriffe aus Modulhandbüchern. named: ausdrücklich genannt, parts: Kernbestandteile des Oberbegriffs (Nachweisart indirect). Muster ohne Groß-/Kleinschreibung.",
- "ignore": ["grenzwerts(a|ä)tz\\w*( und grenzwertbegriff\\w*)?|grenzwertbegriffe und grenzwerts\\w*|limit theorems?", "iterierte\\w* logarithm\\w*", "kernel[ -](methods?|trick|functions?|estimat\\w*|density)|(measure|markov|reproducing) kernel", "decision trees?|(vc|vapnik)[ -]?dimension\\w*|dimensionality",
-  "random vectors?", "eigenwerte\\w* (und|sowie|bzw\\.?) -vektoren", "\\(diskret,? (und )?stetig\\)", "endlicher dimension", "diese aussagen", "numerische differentiation|numerical differentiation", "cauchy\\w* integrals\\w+"],
+ "ignore": ["differenzierbare\\w* mannigfaltigkeit\\w*|formalisieren von aussagen|mathematische aussagen|aussagen statistischer|kern- und (teilchen|astro)\\w*|(der |die )?cauchy.{0,7}(integral(satz\\w*|sätze|formel\\w*))|integralsätze: der cauchy\\w* integralsatz", "grenzwerts(a|ä)tz\\w*( und grenzwertbegriff\\w*)?|grenzwertbegriffe und grenzwerts\\w*|limit theorems?", "iterierte\\w* logarithm\\w*", "kernel[ -](methods?|trick|functions?|estimat\\w*|density)|(measure|markov|reproducing) kernel", "decision trees?|(vc|vapnik)[ -]?dimension\\w*|dimensionality",
+  "random vectors?", "eigenwerte\\w* (und|sowie|bzw\\.?) -vektoren", "\\(diskret,? (und )?stetig\\)", "endlicher dimension", "(diese|erst|elementare|grundlegende|begründete|definitionen und) aussagen", "aussagen (der|zu|zur|zum|über|bezüglich|die|und methoden|kritisch|treffen)\\b", "numerische differentiation|numerical differentiation", "cauchy\\w* integrals\\w+"],
  "terms": [
   ["(?<!zahlen)mengen(lehre|algebra)?\\b|set theory|\\bsets\\b", ["set_basics"], ["set_operations"]],
   ["(aussagen)?logik\\b|aussagenlogi|propositional", ["propositional_logic"], []],
@@ -141,7 +141,7 @@
   ["deskriptive|beschreibende statistik|descriptive", ["descriptive_statistics"], []],
   ["konfidenz|(parameter|punkt|intervall)schätz|\\bschätz(er|ung|verf|theor|funkt)|estimat|vertrauensinterv", ["estimation"], []],
   ["(induktive|schließende|inferenz|beurteilende)n? ?statist|inferential|statistical inference", ["estimation", "hypothesis_tests"], []],
-  ["hypothesen|testverfahren|signifikanz|statistische tests|hypothesis", ["hypothesis_tests"], []],
+  ["(?<!verifizieren von )hypothesen|testverfahren|signifikanz|statistische tests|hypothesis", ["hypothesis_tests"], []],
   ["finanzmathem|zinsrechn|zinseszins", ["financial_mathematics"], []],
   ["lineare(n)? (programm|optimier)|simplex|linear programming", ["linear_programming"], []],
   ["matlab|octave|computeralgebra|mathematica\\b|maple\\b|\\bsagemath", ["math_software"], []]

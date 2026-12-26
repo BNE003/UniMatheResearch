@@ -687,6 +687,8 @@ def ingest(con, uni: dict, src: dict, semester: str, listings: list[dict], stand
                     break  # Einträge wandern zwischen den Seiten, ihr Fehlen sagt nichts
                 if e["id"] in used or not (sid in e["sources"] or _series(src["url"]) in e["series"]) or e["status"] == "cancelled" or (stand and e["stand"] > stand):
                     continue
+                if (stand or "") <= (e["stand"] or "") and con.execute("SELECT 1 FROM exam_date_sources WHERE exam_date_id=? AND source_id=? AND document_id=?", (e["id"], sid, src["document_id"])).fetchone():
+                    continue  # dieselbe Ausgabe erneut gelesen: von Hand erfasst, das Programm erkennt die Zeile nur nicht
                 gone = con.execute("UPDATE exam_date_sources SET listed=0 WHERE exam_date_id=? AND listed=1 AND source_id IN (SELECT id FROM sources WHERE id=? OR id IN (%s))" % ",".join(map(str, e["sources"])), (e["id"], sid)).rowcount
                 if gone and not con.execute("SELECT 1 FROM exam_date_sources WHERE exam_date_id=? AND listed=1", (e["id"],)).fetchone():
                     con.execute("UPDATE exam_dates SET review='open',review_note='Im neueren Plan nicht mehr aufgeführt, bitte klären',changed_at=?,updated_at=? WHERE id=?", (now(), now(), e["id"]))

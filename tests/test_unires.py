@@ -427,6 +427,12 @@ class DateTests(Base):
         e = self.only()
         self.assertEqual((e["starts_at"], e["end_time"], e["changes"], e["registration_deadline"]), ("2027-01-28T10:30:00+01:00", "11:30", [], None))
 
+    def test_rereading_the_same_plan_does_not_question_manual_dates(self):
+        self.ingest({})
+        before = self.only()["review"]
+        self.assertEqual(self.ingest()["missing"], 0)
+        self.assertEqual(self.only()["review"], before)
+
     def test_shared_exam_in_two_plans_is_one_date(self):
         self.ingest({})
         self.assertEqual(self.ingest({"programs": ["Elektrotechnik"]}, url="https://example.org/plan-et.pdf", stand=None)["merged"], 1)
@@ -744,6 +750,17 @@ Bauingenieure I N102-S"""
         self.assertFalse(harvest._item(lines("Modulübersicht", "2. Lineare Algebra"), 1))
         self.assertTrue(harvest._overview(lines("2.4   Physik", "2.5   Mathematik 2"), 1))
         self.assertFalse(harvest._overview(lines("Bachelorstudiengang", "2.5   Mathematik 2", "Semester"), 1))
+
+    def test_everyday_words_are_no_topics(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        for x, topic in (("mathematische Aussagen und Formeln lesen", "propositional_logic"), ("Verifizieren von Hypothesen", "hypothesis_tests"), ("Differenzierbare Mannigfaltigkeiten", "derivative_rules"),
+                         ("Cauchy'scher Integralsatz und Cauchy'sche Integralformel", "surface_integrals"), ("Kern- und Teilchenphysik", "kernel_image")):
+            self.assertNotIn(topic, ids(x), x)
+        for x, topic in (("Aussagenlogik", "propositional_logic"), ("Testen von Hypothesen", "hypothesis_tests"), ("Integralsätze von Gauß und Stokes", "surface_integrals")):
+            self.assertIn(topic, ids(x), x)
+
+    def test_words_of_the_table_are_no_people(self):
+        self.assertIsNone(harvest._people([(1, "Verantwortlich        Studiendekan:in Mathematik"), (1, "Lehrveranstaltungen   Veranstaltung    Art")], r"verantwortlich\S*"))
 
     def test_partial_differential_equations_are_not_ordinary(self):
         ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}

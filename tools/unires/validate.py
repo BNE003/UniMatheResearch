@@ -73,7 +73,7 @@ def validate(con, uni: dict) -> dict:
     for v in ent["module_version"]:
         versions[v["module_id"]].append(v)
         if not semester_key(v["version"])[0]:
-            errors.append(f"Modulstand '{v['version']}' von {mods[v['module_id']]['name']} ist kein Semester")
+            (warnings if v["version"] == "unbekannt" else errors).append(f"Modulstand '{v['version']}' von {mods[v['module_id']]['name']} ist kein Semester")
     for m in ent["module"]:
         newest = max((semester_key(v["version"]) for v in versions[m["id"]]), default=None)
         if newest is None:

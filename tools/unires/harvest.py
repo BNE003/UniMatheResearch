@@ -361,6 +361,51 @@ def _lines(text_path):
             lines[i] = (page, _titled(m[1], ln))
             if k := next((k for k in range(i + 1, min(i + 45, len(lines))) if re.match(r"\s*Exemplarische Inhalte\s", lines[k][1])), None):
                 lines[k] = (lines[k][0], re.sub(r"^\s*Exemplarische ", "", lines[k][1]))
+        elif (m := re.match(r"\s*Modulname / Module title\s{5,}(\S.*?)(?: / .*)?$", ln)) and i and re.match(r"\s*Nummer / Number", lines[i - 1][1]):  # Kassel, Mathematik: die Beschriftung steht mittig neben dem Inhalt
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 60, len(lines))):
+                x = lines[k][1]
+                if re.match(r"\s*(Modulname / Module title|Titel der Lehrveranstaltungen)", x):
+                    lines[k] = (lines[k][0], x if "Modulname" in x else "Literatur")
+                    break
+                if re.match(r"\s*Types of Courses", x):
+                    lines[k] = (lines[k][0], "Inhalte")
+                elif "Lehrinhalte / Contents" in x:
+                    lines[k] = (lines[k][0], x.replace("Lehrinhalte / Contents", ""))
+        elif (m := re.match(r"\s*M\d+-\d: (\S.*)", ln)) and re.match(r"\s*Kennnummer\s", lines[i + 1][1]):  # Düsseldorf, Betriebswirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"Modulbezeichnung:\s{10,}(\S.*)", ln)) and i and lines[i - 1][1].startswith("Modulnummer:"):  # TH Köln, Betriebswirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul\s{10,}(\S.*)", ln)) and i and re.match(r"\s*Studiengang\s{10,}", lines[i - 1][1]):  # Münster, Mathematik
+            lines[i] = (page, _titled(m[1], ln))
+        elif m := re.match(r"\s*\d+\s+\d{2,3} h\s+\d{1,2}((?:Mathematik|Statistik)(?: \d)?)(?:\s{5,}|$)", ln):  # FH Südwestfalen, Mechatronik: Titel klebt an den Credits
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Modul: [A-Z]{2,3} \d{3} (\S.*?)(?:\s{5,}|$)", ln)) and (c := lines[i + 1][1].find("Angestrebte Lernergebnisse")) > 20:  # Mannheim, Betriebswirtschaft: Inhalt links, Lernziele rechts
+            lines[i] = (page, _titled(m[1], ln))
+            for k in range(i + 1, min(i + 70, len(lines))):
+                if re.match(r"\s*(Modul: |Lehr- und Lernformen)", lines[k][1]):
+                    break
+                lines[k] = (lines[k][0], lines[k][1][:c - 2].rstrip())
+        elif re.match(r"Art und Verwendbarkeit des Moduls:", lines[i + 1][1]):  # Mannheim, Volkswirtschaft
+            lines[i] = (page, _titled(ln, ln))
+            if k := next((k for k in range(i + 1, min(i + 40, len(lines))) if lines[k][1].startswith("Ziele und Inhalte des Moduls:")), None):
+                lines[k] = (lines[k][0], lines[k][1].replace("Ziele und Inhalte des Moduls:", "Inhalte:"))
+        elif (m := re.match(r"\s*[A-Z]{3,5}\d+[a-z]? // (\S.*)", ln)) and re.match(r"\s*Studiengang und\s", lines[i + 1][1]):  # Heidelberg, Volkswirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Module:\s+W?P \d+ (\S.*)", ln)) and re.match(r"\s*Program\s", lines[i + 1][1]):  # LMU, Volkswirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif m := re.match(r"\s*Modulbezeichnung:\s{5,}[A-Z]\d+: ((?:MATHEMATIK|Datenanalyse)( [IVX\d]+)?)\s*$", ln, re.I):  # Hochschule München, Wirtschaftsingenieurwesen
+            lines[i] = (page, _titled(m[1].split()[0].capitalize() + (m[2] or ""), ln))
+        elif (m := re.match(r"\s*Modulbezeichnung\s{10,}(\S.*)", ln)) and re.match(r"\s*Lehrveranstaltung\(en\)\s", lines[i + 1][1]):  # HAW Hamburg, Informatik
+            lines[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*Titel:\s{5,}(\S.*)", ln)) and i and re.match(r"\s*Modultyp:", lines[i - 1][1]):  # Universität Hamburg, Betriebswirtschaft
+            lines[i] = (page, _titled(m[1], ln))
+        elif i and re.match(r"\s*Modulnummer\s{5,}Modulname\s", "".join(lines[k][1] for k in (i - 1, max(0, i - 2)) if "Modulname" in lines[k][1])) and (m := re.match(r"(\s*[A-Z][\w-]*-[\w-]+\s{5,})(\S.*?)(?=\s{4,}|$)", ln)):  # TU Dresden: Titel über zwei Zeilen
+            rest = lines[i + 1][1]
+            col = len(m[1])
+            more = re.split(r"\s{4,}", rest[col - 2:].strip())[0] if rest[col - 3:col - 1].strip() == "" and rest[col:col + 1].strip() and not re.match(r"\s*Qualifikationsziele", rest) else ""
+            if more:
+                lines[i] = (page, _titled(m[2][:-1] + more if m[2].endswith("-") and more[0].islower() else f"{m[2]} {more}", ln))
         elif (m := re.match(r"Modulbezeichnung\s{5,}(\S.*)", ln)) and re.match(r"Fachsemester\s", lines[i + 1][1]):  # Düsseldorf, Mathematik
             lines[i] = (page, _titled(m[1], ln))
         elif ln.strip() == "Modulbezeichnung" and re.match(r"Details :: ", next((x for _, x in lines[:3] if x.startswith("Details")), "")):  # Moduldatenbank der HAW Kiel, eine Seite je Modul
@@ -391,9 +436,12 @@ def _title(line: str) -> str | None:
     s = re.sub(r" \(\d{5}\)$", "", s)
     s = re.sub(r"\s*\(erstmalig.*$| \([A-Z][A-Za-z\d]{2,12}KP\d\d\)$", "", s)  # Hildesheim, Lübeck
     s = re.sub(r" \((MAT\d|IB\d*-MI\d|B-[A-Z]{2}-[A-Z]+\d+)\)$", "", s)
+    s = re.sub(r": Vorlesung$|\s*\[[A-Z]+-?$| \((?:Engineering|Applied|Electrical Engineering) Math.*$| \(Statistics\)$|(?<= \w)Fischer: .*$|(?<=Geometrie)Fischer: .*$", "", s)  # Freiburg, KIT, Darmstadt
+    s = s.replace("Diferen", "Differen")  # verlorene Ligatur
+    s = re.sub(r"^Mathematics for MB (?=\d$)", "Mathematik für MB ", s)  # Erlangen: das Handbuch mischt die Sprachen
     if s.count("(") > s.count(")"):
         s = s[:s.rindex("(")].strip()  # abgeschnittener Klammerzusatz
-    if isinstance(marked, _Titled) and re.fullmatch(r"Wirtschafts- und Finanzmathematik|Wirtschaftsmathematik/ ?Statistik|Statistik/ ?Operations Research|(Mathematik|Statistik) für [A-ZÄÖÜ][a-zäöü]+( I+| \d)?|Mathematics & Statistics|Agrarstatistik und EDV|Quantitative Methoden|Mathematisch.naturwissenschaftliche Grundlagen( I+)?", s):
+    if isinstance(marked, _Titled) and re.fullmatch(r"Wirtschafts- und Finanzmathematik|Wirtschaftsmathematik/ ?Statistik|Statistik/ ?Operations Research|(Mathematik|Statistik) für [A-ZÄÖÜ][a-zäöü]+( I+| \d)?|Mathematics & Statistics|Agrarstatistik und EDV|Datenanalyse|Quantitative Methoden(?: [IVX\d]+)?(?:: [\w ]+)?|Grundlagen der Linearen Algebra|Elementare Lineare Algebra|Algebra und Diskrete Mathematik|Mathematisch.naturwissenschaftliche Grundlagen( I+)?", s):
         return s.replace("/", " und ").replace("&", "and").replace("  ", " ")
     return s if 5 <= len(s) <= 130 and TITLE.search(s) and not NOT_TITLE.search(s) else None
 
@@ -512,6 +560,13 @@ def _ects(seg):
 
 
 def _people(seg, label):
+    """Personen neben oder unter der Beschriftung, ohne Wörter aus der Tabelle, die wie Nachnamen aussehen."""
+    page, names = _people_raw(seg, label) or (None, [])
+    names = [x for x in names if not re.search(r"Lehrveranstaltung|voraussetzung|^(Start|Deutsch|Englisch|Veranstaltung)$", x[1])]
+    return (page, names) if names else None
+
+
+def _people_raw(seg, label):
     # Mittweida: „Dozententeam (Rollen): Dr. Anna Muster (Planer) M.Sc. Kim Beispiel (Dozent, Inhaltverantwortlicher)“, über mehrere Zeilen
     if (k := next((k for k, (_, ln) in enumerate(seg) if "Dozententeam (Rollen):" in ln), None)) is not None:
         end = next((j for j in range(k + 1, min(k + 25, len(seg))) if re.match(r"\s*(Lerneinheitsformen|Modulstruktur|Prüfungen:)", seg[j][1])), k + 1)
@@ -619,7 +674,7 @@ def _people(seg, label):
             found += hits
         found = [(x[0], *(re.sub(r"^Dr\.? |,? Ph\.? ?D?\.?$", "", y) for y in x[1:])) for x in found]
         found = [(x[0], re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[1]), re.sub(r"(?<=[a-zäöüß])(Informatik|Mathematik|Fakultät)$", "", x[2])) for x in found]
-        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen|Fachbereich|Lehrpersonal|Studienleitung|Fachrichtungsleiter\w*|Lernen|Lehrveranstaltung|Informationen|Science)\b", x[1])]
+        found = [x for x in found if not re.search(r"\b(Modul\w*|Module|Lehrveranstaltung\w*|Zulassungsvoraussetzung\w*|Start|Deutsch|Sprachen?|Einheit|Coordinator|Pflicht\w*|Studien\w*|Fakultät|Prüfung\w*|Dekan\w*|Institut|\w*[Mm]athematik|\w*[Aa]lgebra|Stochastik|Statistik|Analysis|Numerik|Rechnen|Fachbereich|Lehrpersonal|Studienleitung|Fachrichtungsleiter\w*|Lernen|Lehrveranstaltung|Informationen|Science)\b", x[1])]
         found = [x for x in found if x[1] not in FIRST_NAMES or x[1] in ("Walter", "Werner", "Ludwig", "Hermann", "Frank", "Franz", "Simon", "Paul", "Peter", "Otto", "Karl")]  # Vorname allein: der Nachname steht in der nächsten Zeile
         if not found and i:  # mittig gesetzte Beschriftung: Name in der Zeile darüber
             found = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(seg[i - 1][1])]
@@ -943,8 +998,10 @@ def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str 
         shared = old and m.get("responsible") and staff(x[1] for x in m["responsible"][1]) & staff(n for r, in con.execute("SELECT responsible FROM module_versions WHERE module_id=? AND responsible IS NOT NULL", (old["id"],)) for n in json.loads(r))
         if own := [x for x in like if x["id"] in mine]:
             name = own[0]["name"]
-        elif old and ((code and old["code"] == code) or len(ids & old["ids"]) / max(1, len(ids | old["ids"])) >= (.5 if shared else .7)):
+        elif old and ((code and old["code"] == code) or re.search(r"\bfür\b", name) and title_key(old["name"]) == title_key(name) and ids & old["ids"] or len(ids & old["ids"]) / max(1, len(ids | old["ids"])) >= (.5 if shared else .7)):
             same, name = True, old["name"]
+        elif bare := next((x for x in like if not x["ids"] and title_key(x["name"]) in (title_key(name), title_key(f"{name} ({program})")) and (len(name) > 15 or con.execute("SELECT 1 FROM module_programs mp JOIN programs p ON p.id=mp.program_id WHERE mp.module_id=? AND p.name=?", (x["id"], program)).fetchone())), None):
+            name = bare["name"]  # bisher nur dem Namen nach bekannt: Themen dort ergänzen
         elif any(title_key(x["name"]) == title_key(name) for x in like):  # gleicher Name, anderer Inhalt: eigenes Modul des Studiengangs
             name = f"{name} ({program})"
         resp, lect = m.get("responsible"), m.get("lecturers")
