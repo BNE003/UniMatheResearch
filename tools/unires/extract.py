@@ -54,10 +54,19 @@ def _extract_pypdf(path) -> list[dict]:
             for i, p in enumerate(PdfReader(path).pages)]
 
 
-def extract_html(html: str | bytes) -> tuple[str, str]:
+def html_soup(html: str | bytes):
+    """Seite samt eingebetteter Rahmen, deren Inhalt im Attribut srcdoc steht (Prüfungsamt der TU Braunschweig)."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "lxml")
+    for f in soup.find_all("iframe", srcdoc=True):
+        inner = BeautifulSoup(f["srcdoc"], "lxml")
+        f.replace_with(inner.body or inner)
+    return soup
+
+
+def extract_html(html: str | bytes) -> tuple[str, str]:
+    soup = html_soup(html)
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     for t in soup(["script", "style", "noscript", "template", "svg"]):
         t.decompose()

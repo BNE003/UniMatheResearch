@@ -878,6 +878,24 @@ Bachelor-Studiengang: Maschinenbau
                          [("Mathematik 1", "2027-01-18", "09:00", 120, ["Maschinenbau"]), ("Mathematik 2", "2027-01-18", "13:00", 120, ["Maschinenbau"])])
 
 
+class SecondSearchTests(Base):
+    def test_table_in_embedded_frame(self):
+        page = """<main><p>Prüfungstermine</p><iframe srcdoc="&lt;table&gt;&lt;tr&gt;&lt;td&gt;Analysis für Informatiker&lt;/td&gt;&lt;td&gt;15.03.27&lt;/td&gt;&lt;td&gt;Anna Muster&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;"></iframe></main>"""
+        text = extract.extract_html(page)[1]
+        self.assertIn("15.03.27", text)
+        r = {"date": "2027-03-15", "start_time": None, "title": "Analysis für Informatiker"}
+        self.assertEqual(exam_dates._source_line([{"page": 1, "text": text}], 1, r), ("Analysis für Informatiker 15.03.27 Anna Muster", True))
+
+    def test_semester_column_names_programs(self):
+        cols = exam_dates.header(["Prüfer", "Lehrveranstaltung", "Plansemester", "WH", "Datum, Uhrzeit", "HS"])
+        r = exam_dates.parse_row(cols, ["Muster", "MATH1 Mathematik 1 Posthalle", "BIN2, BWI2", "X", "02.02.2027 11:00", "H.1.1"])
+        self.assertEqual((r["programs"], r["title"], r["date"]), (["IN", "WI"], "Mathematik 1", "2027-02-02"))
+
+    def test_pages_of_programs_do_not_replace_each_other(self):
+        self.assertNotEqual(exam_dates._series("https://example.org/informatik/pruefungsamt"), exam_dates._series("https://example.org/physik/pruefungsamt"))
+        self.assertEqual(exam_dates._series("https://example.org/a/plan-2026.pdf"), exam_dates._series("https://example.org/b/plan-2027.pdf"))
+
+
 class PackageThirteenTests(Base):
     def test_titles_from_surroundings(self):
         got = lambda *lines: [str(x[1]) for x in harvest._marked([(1, ln) for ln in lines])]

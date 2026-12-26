@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from . import config
 from .db import dumps, log, now, rows, tx
-from .extract import load_text
+from .extract import html_soup, load_text
 from .store import UserError, check_quote, find_lecturer, override
 from .textutil import norm_text, person_key, semester_key, slugify, title_key
 
@@ -74,7 +74,9 @@ def header(row: list) -> dict[int, str] | None:
             continue
         key = next((k for k, rx in _HEAD if re.search(rx, t, re.I)), None)
         squeezed = re.sub(r"\s", "", str(c))
-        if key is None and len(squeezed) <= 6 and re.fullmatch(r"[A-ZÄÖÜ][A-Za-zÄÖÜ]*[A-ZÄÖÜ][A-Za-zÄÖÜ]*", squeezed):
+        if t == "Plansemester":
+            key = "terms"  # THWS: „BIN2, BWI2“
+        if key is None and squeezed not in ("WH", "HS") and len(squeezed) <= 6 and re.fullmatch(r"[A-ZÄÖÜ][A-Za-zÄÖÜ]*[A-ZÄÖÜ][A-Za-zÄÖÜ]*", squeezed):
             key = "program:" + squeezed
         if key:
             out[i] = last = key
@@ -85,7 +87,7 @@ def parse_row(cols: dict[int, str], row: list) -> dict | None:
     get = lambda k: _clean(" ".join(str(row[i]) for i, x in cols.items() if x == k and i < len(row) and row[i]))
     when = get("date") + " " + get("time")
     d, title = parse_date(when), get("title")
-    if not d or not title or len(set(re.findall(r"\d\d\.\d\d\.\d{2,4}", get("date")))) > 3:  # ganze Spalte in einer Zelle: Zuordnung unklar
+    if not d or not title or re.match(r"(?:Prof\. )?Dr\. ", title) or len(set(re.findall(r"\d\d\.\d\d\.\d{2,4}", get("date")))) > 3:  # ganze Spalte in einer Zelle: Zuordnung unklar
         return None
     form = get("form")
     wd = re.search(r"\b(Mo|Di|Mi|Do|Fr|Sa|So)\b", when)
@@ -94,11 +96,12 @@ def parse_row(cols: dict[int, str], row: list) -> dict | None:
         form = f"Klausur {m[1]} min"
     title = re.sub(r"(?<=Mathematik )l(?= |$)", "I", title)  # kleines L statt römischer Eins (TH Brandenburg)
     title = re.sub(r"^Angewandte Mathematik (\d) /? ?(Ingenieurmathematik \1)$", r"\2", title)  # Name nach alter und neuer Ordnung
+    title = re.sub(r"^[A-Z]{3,4}\d? (?=[A-ZÄÖÜ][a-zäöü])| (?:Posthalle|[A-Z]\.\d\.\d+)$", "", title)  # Kürzel davor, Raum dahinter (THWS)
     kind = re.sub(r"\d{2,3}\s*min\.?.*$", "", form).strip() or None
     return {"date": d, "start_time": parse_time(when), "title": title, "code": ", ".join(get("code").split()) or None, "duration_min": parse_minutes(form) or parse_minutes(get("duration")) or (int(get("duration")) if re.fullmatch(r"\d{2,3}", get("duration").strip()) and 30 <= int(get("duration")) <= 300 else None),
             "exam_form": "mündlich" if re.search(r"\bm(ü|u)?e?ndl", form, re.I) or form.startswith("mdl") else kind, "room": get("room") or None, "aids": get("aids") or None,
             "examiners": people(get("examiner")), "second_examiners": people(get("second")), "weekday": wd[1] if wd else None,
-            "programs": [x.split(":", 1)[1] for i, x in cols.items() if x.startswith("program:") and i < len(row) and _clean(row[i])]}
+            "programs": [x.split(":", 1)[1] for i, x in cols.items() if x.startswith("program:") and i < len(row) and _clean(row[i])] or list(dict.fromkeys(re.findall(r"\bB([A-Z]{2,3})\d", get("terms"))))}
 
 
 def _pdf_tables(path):
@@ -117,10 +120,10 @@ def _pdf_tables(path):
 
 def _html_tables(path):
     from lxml import html
-    for t in html.fromstring(path.read_bytes()).iter("table"):
+    for t in html.fromstring(str(html_soup(path.read_bytes()))).iter("table"):
         prev = t.getprevious()
         body = [[c.text_content() for c in r.iter("td", "th")] for r in t.iter("tr")]
-        yield 1, _clean(prev.text_content()) if prev is not None else "", body, [False] * len(body)
+        yield 1, _clean(prev.text_content()) if prev is not None and isinstance(prev.tag, str) else "", body, [False] * len(body)
 
 
 def footnote(text: str, aids: str | None) -> str | None:
@@ -140,6 +143,9 @@ def _source_line(pages: list[dict], page: int, r: dict) -> tuple[str | None, boo
     lines = [re.sub(r"\s+", " ", x).strip() for x in text.splitlines()]
     dated = [x for x in lines if any(s in x for s in stamps) and (not r["start_time"] or r["start_time"] in x or r["start_time"].lstrip("0") in x)]
     first = norm_text(r["title"])
+    for x, after, *more in zip(lines, lines[1:], lines[2:]):  # Webtabelle: Titel, Datum und Prüfer in aufeinanderfolgenden Zeilen
+        if after in stamps and norm_text(x) == first and (not r["start_time"] or r["start_time"] in more[0]):
+            return " ".join((x, after, *more))[:300], True
     for x in dated:
         if first in norm_text(x):
             return x[:300], True
@@ -191,7 +197,8 @@ def read_plan(src: dict) -> dict:
             if r["weekday"] and r["weekday"] != weekday(r["date"]):
                 r["agrees"], r["problem"] = False, f"Wochentag {r['weekday']} passt nicht zum Datum {r['date']}"
             out.append(r)
-    out = _by_curriculum(out)
+    seen = set()  # Pläne, die dieselbe Liste mehrfach sortiert enthalten (nach Name, Prüfer, Datum)
+    out = [r for r in _by_curriculum(out) if (k := (r["date"], r["start_time"], r["title"], r["code"], *r["examiners"], *r["programs"])) not in seen and not seen.add(k)]
     if not total:
         out = text_rows(pages, "provisional" if prov else "confirmed")
         total = len(out)
@@ -502,7 +509,8 @@ def _confirmed_by(con, mid: int, r: dict) -> str | None:
             con.execute("SELECT 1 FROM evidence WHERE entity_type='module' AND entity_id=? AND field='aliases'", (mid,)).fetchone():
         return "Das Handbuch nennt diese Bezeichnung für das Modul"
     staff = {person_key(n) for v in con.execute("SELECT responsible,lecturers FROM module_versions WHERE module_id=?", (mid,)) for x in v if x for n in json.loads(x)}
-    hit = next((n for n in r["examiners"] if " " in n and person_key(n) in staff), None)
+    last = {slugify(k.split()[-1]) for v in con.execute("SELECT responsible,lecturers FROM module_versions WHERE module_id=?", (mid,)) for x in v if x for k in json.loads(x) if k.split()}
+    hit = next((n for n in r["examiners"] if (person_key(n) in staff if " " in n else slugify(n) in last)), None)  # Pläne nennen oft nur den Nachnamen
     return f"Name und Prüfer {hit} stimmen mit dem Handbuch überein" if hit else None
 
 
@@ -511,7 +519,7 @@ _SAME = ((r"\bmathematics\b", "mathematik"), (r"\bstatistics\b", "statistik"), (
 
 def _german(title: str) -> str:
     """Zweisprachige Pläne nennen den Titel doppelt: „Statistik 1 für … Statistics 1 for …“. Der deutsche Teil genügt."""
-    m = re.match(r"(.*\b(?:mathematik|statistik|analysis|algebra)\b.*?)\s+(?=(?:Mathematics|Statistics|Linear Algebra|Calculus)\b)", title, re.I)
+    m = re.match(r"(.*\b(?:mathematik|statistik|analysis|algebra)\b.*?)(?:\s+|/)(?=(?:Mathematics|Statistics|Linear Algebra|Calculus)\b)", title, re.I)
     return m[1] if m else title
 
 
@@ -578,7 +586,8 @@ def _series(url: str) -> str:
         return url.split("/organizer/", 1)[1]
     if m := re.search(r"[?&]studiengang=(\w+)", url):  # HTW Dresden: je Studiengang ein eigener Plan
         return f"studiengang{m[1]}"
-    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
+    path = urlsplit(url).path.lower().rstrip("/")
+    name = path.rsplit("/", 1)[-1] if "." in path.rsplit("/", 1)[-1] else path  # Webseite: „…/informatik-bsc/pruefungsamt“, der ganze Pfad zählt
     part = re.search(r"(?:phase|teil|block)[-_ ]*(\d)", name)  # „Phase 1“ und „Phase 2“ ergänzen sich, keine ersetzt die andere
     return re.sub(r"[^a-z]+", "", name) + (part[1] if part else "")
 
@@ -790,6 +799,8 @@ def extract(con, unis: list[dict], ref: str | None = None) -> list[dict]:
             semester = f"WiSe {m[1]}/{m[2]}"
         if not semester and (m := re.search(r"Prüfungsabschnitt \d\d\.0[1-3]\.\s?-\s?\d\d\.0[1-3]\.(20\d\d)", " ".join(p["text"] for p in load_text(s["text_path"])[:1]))):
             semester = f"WiSe {int(m[1]) - 1}/{m[1][2:]}"  # HTW Dresden
+        if semester:  # Seiten mit den Terminen mehrerer Semester (TU Braunschweig)
+            keep = [r for r in keep if in_period(r["date"], semester) and not re.search(r"Studienleistung|Klausureinsicht", r["title"])]
         res = {"source": s["id"], "semester": semester, "rows": plan["total"], "math": len(keep), "published": plan["published"]}
         if not plan["total"]:
             res["hint"] = "Keine Tabelle erkannt. Termine mit './research save' (type exam_date) erfassen"
