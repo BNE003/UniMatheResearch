@@ -1,6 +1,7 @@
 """Von Agenten gesammelte Namen speichern. Jedes Zitat wird vorher im abgerufenen Dokument geprüft.
 
 Zeilen mit Tabulator: L, slug, Modul-ID oder E-Nummer, Rolle, Semester, Titel, Name, URL, Seite, Zitat
+oder V, slug, Nachname, Titel, voller Name, URL, Seite, Zitat für Personen, von denen nur der Nachname bekannt ist
   .venv/bin/python -I scripts/names_import.py dry|save DATEI …
 """
 import collections
@@ -18,6 +19,19 @@ mode, con, out, exams, bad = sys.argv[1], connect(), collections.defaultdict(lis
 for file in sys.argv[2:]:
     for ln in Path(file).read_text(encoding="utf-8").splitlines():
         f = [x.strip() for x in ln.split("\t")]
+        if f[0] == "V" and len(f) == 8:  # voller Name zu einem bekannten Nachnamen
+            _, slug, last, title, name, url, page, quote = f
+            src = con.execute("SELECT s.url,d.text_path FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.url=?", (url,)).fetchone()
+            page = int(page) if page.isdigit() else 1
+            if not src or not name.endswith(last) or not all(w.lower() in quote.lower() for w in name.split()) or check_quote(src["text_path"], page, quote)[0] != "passed":
+                bad["voller Name"] += 1
+                print("VERWORFEN voller Name |", slug, name, "|", quote[:90])
+                continue
+            known = title and title in quote
+            out[slug].append({"type": "lecturer", "name": name, **({"academic_title": title} if known else {}),
+                              "evidence": [{"fields": ["name", *(["academic_title"] if known else [])], "source": url, "page": page, "quote": quote[:290]}]})
+            print(f"{slug[:28]:28} VOLL  {last} -> {title} {name} | {quote[:100]}")
+            continue
         if f[0] != "L":
             continue
         if len(f) != 10:
