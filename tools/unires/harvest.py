@@ -59,9 +59,94 @@ def _titled(name: str, raw: str) -> _Titled:
     return out
 
 
+def _dhbw(lines):
+    """„      Mathematik (T4MB1005)“ über dem Block FORMALE ANGABEN; die Überschrift des Inhalts wiederholt sich auf jeder Seite."""
+    out, inside = [], False
+    for page, ln in lines:
+        if m := re.match(r"\s{20,}(\S.{2,90}?) \(([A-Z]\d[A-Z]+_?\d+)\)$", ln):
+            ln, inside = _titled(m[1], ln), False
+        elif ln.strip() == "LERNEINHEITEN UND INHALTE":
+            if inside:
+                continue
+            ln, inside = "Inhalte", True
+        elif re.match(r"LEHR- UND LERNEINHEITEN\s|Stand vom \d\d\.\d\d\.\d{4}\s", ln):
+            continue
+        elif ln.strip() == "BESONDERHEITEN":
+            ln = "Bemerkungen"
+        out.append((page, ln))
+    return out
+
+
+def _marked(lines):
+    """Titel, die nur an ihrer Umgebung erkennbar sind: Neubrandenburg, AKAD, FH Potsdam, HSBA, NBS, Nürtingen-Geislingen."""
+    out = list(lines)
+    near = lambda i, text, n=3: any(text in ln for _, ln in lines[i + 1:i + 1 + n])
+    for i, (page, ln) in enumerate(lines):
+        if (m := re.match(r"\s*[A-Z]{2,4}\.\d\d\.\d{3}\s{5,}(\S.*)$", ln)) and near(i, "Modultitel (englisch)"):
+            out[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"\s*(?:\d-\d\s+)?[A-Z]{3}\d{2,3}\s{8,}(\S.*)$", ln)) and near(i, "Kompetenzzuordnung"):
+            out[i] = (page, _titled(m[1], ln))
+        elif (m := re.match(r"(?:PM \d+\.\d+|\s{20,}PM \d+\.\d+) (\S.*)$", ln)) and i and "Name des Moduls" in lines[i - 1][1] or (m := re.match(r"[A-Z]{3} [IVX]+\.\d+ (\S.*)$", ln)) and near(i, "Modulcode"):
+            out[i] = (page, _titled(m[1], ln))
+        elif i and lines[i - 1][1].startswith("Modulbeschreibung/ Module description"):
+            out[i] = (page, _titled(re.split(r"/ ", ln)[0], ln))
+        elif (m := re.match(r"Modulbezeichnung\s{3,}(\S.*)$", ln)) and near(i, "Englische", 2):  # FH Westküste
+            out[i] = (page, _titled(m[1], ln))
+        elif i and lines[i - 1][1].lstrip().startswith("Code:") and "Modulbezeichnung (deutsch" in lines[i - 1][1] and (m := re.match(r"\s*[A-Z]-\S+\s{3,}(\S.*?)(?: ?/ |\s{3,}|$)", ln)):  # DHGE
+            out[i] = (page, _titled(m[1], ln))
+        elif i and (m := re.match(r"\s*B(?:A|Sc|Eng)-\w+-\w+-\d+: (\S.*)$", ln)) and any(m[0].strip() == x.strip() or x.strip().startswith(m[0].strip()) for _, x in lines[max(0, i - 2):i]) or i and m and near(i, "Vollzeit", 2):  # FH des Mittelstands: Titel steht doppelt
+            out[i] = (page, _titled(f"{m[1]} {lines[i + 1][1].strip()}" if re.search(r" (und|für)$", m[1]) else m[1], ln))
+        elif (m := re.fullmatch(r"\s{14,}(?:\d{4}\s+)?(?:Modul )?\d{3,4}(?: -)? (Mathemat|Wirtschaftsmathemat|Statist)(i?)(k.*)", ln)) and near(i, "Modulverantwortung"):  # HAWK: „ti“ geht beim Auslesen teils verloren
+            out[i] = (page, _titled(f"{m[1]}i{m[3]}", ln))
+        elif i and re.fullmatch(r"Modulname", lines[i - 1][1].strip()) and near(i, "Zusammenfassung", 2):  # Duale Hochschule Sachsen, Leipzig
+            out[i] = (page, _titled(ln, ln))
+        elif i and lines[i - 1][1].strip() == "Modulname Modulcode" and (m := re.match(r"(\S.*?) [A-Z]{2} \d-\d+$", ln)):  # HAWK, aus Bilddaten gelesen
+            out[i] = (page, _titled(m[1], ln))
+        elif i and re.match(r"Modulverantwortliche/r Fakult[aä]t$", lines[i - 1][1]):  # dieselbe Tabelle: Name und Fakultät stehen in einer Zeile
+            out[i - 1], out[i] = (page, "Modulverantwortliche/r"), (page, re.sub(r" (Bauen und Erhalten|Ingenieurwissenschaften.*)$", "", ln))
+        elif i > 1 and re.match(r"\s*Kenn-\s+Workload\s+Credit", ln) and re.match(r"\s*nummer\s", lines[i + 1][1]) and re.match(r"\s{0,20}\S", lines[i - 2][1]):  # Rheinische Hochschule Köln: deutscher, darunter englischer Titel
+            out[i - 2] = (lines[i - 2][0], _titled(lines[i - 2][1], lines[i - 2][1]))
+        elif (m := re.match(r"\s*Modulcode: ([A-Z][\w-]+)", ln)) and i > 1 and any(m[1] in x for _, x in lines[max(0, i - 4):i]) and re.match(r"\s{15,}\S", lines[i - 1][1]):  # IU: Titel über „Modulcode:“, der Stoff steht beim ersten Kurs unter „Kursinhalt“
+            out[i - 1] = (lines[i - 1][0], _titled(lines[i - 1][1], lines[i - 1][1]))
+            own = next((k for k in range(i + 1, min(i + 125, len(lines))) if re.match(r"\s*Kursinhalt", lines[k][1])), None)
+            if own:
+                out[own] = (lines[own][0], "Inhalte")
+                for k in range(i, own):
+                    if re.match(r"\s*(Lehrinhalt des Moduls|Module Contents)", lines[k][1], re.I):
+                        out[k] = (lines[k][0], "Überblick")
+        elif re.match(r"\s*Modulcode\s{3,}Modultyp", ln, re.I):  # Duale Hochschule Sachsen: Titel, Absatz, dann „Modulcode“
+            top = next((k for k in range(i - 1, max(0, i - 25), -1) if lines[k - 1][0] != page or re.match(r"\s{40,}|Studiengang ", lines[k - 1][1])), None)
+            if top and 4 < len(lines[top][1].strip()) < 90 and not lines[top][1].startswith(" "):
+                name = lines[top][1].strip()
+                out[top] = (page, _titled(re.sub(r"\b(Für|Und|Der|Des|In)\b", lambda x: x[0].lower(), name.title()) if name.isupper() else name, name))
+                if name.isupper() and (k := next((k for k in range(i, min(i + 30, len(lines) - 1)) if re.fullmatch(r"[A-ZÄÖÜ ,\-]{8,}", lines[k][1]) and lines[k][1][0] != " "), None)):
+                    out[k] = (lines[k][0], "Inhalte " + lines[k][1])
+        elif re.match(r"\s*Nr\.?(\s|$)", ln) and (i and "Workload" in ln + lines[i + 1][1]):  # Hochschule Bielefeld, Campus Minden und Wirtschaft
+            k = i - 1
+            while k > max(0, i - 5) and re.match(r"\s*((Credit\s+)?Studien ?-|ECTS\s+Studien)|\s{70,}\S", lines[k][1]):
+                k -= 1
+            name = re.sub(r" \d+ [A-Z]+/[A-Z] \d+$", "", _squash(re.split(r"\s{12,}(?=\S*[A-Z/])", lines[k][1].strip())[0]))
+            if 4 < len(name) < 80 and not re.search(r"[.:]$|modulid", name, re.I):
+                out[k] = (lines[k][0], _titled(name.capitalize() if name.isupper() else name, lines[k][1]))
+        elif re.match(r"Inhalte der Lehrveranstaltung\b", ln):
+            out[i] = (page, "Inhalte")
+        elif (m := re.match(r"\s*[A-Z]{1,3}-[A-Z]{1,2}\d{1,2}: (\S.*?)(?:\s{5,}.*)?$", ln)) and near(i, "Modulverantwortung"):
+            more = [x.strip() for _, x in lines[i + 1:i + 3] if re.match(r"\s{0,8}[A-Za-zÄÖÜäöü]", x) and "Modulverantwortung" not in x] if re.search(r"(und|-|,)$", m[1]) else []
+            out[i] = (page, _titled(" ".join([m[1], *(re.split(r"\s{5,}", x)[0] for x in more)]), ln))
+            top = next((k for k in range(i, min(i + 25, len(lines))) if re.match(r"\s*in Stunden\)", lines[k][1])), None)  # „Inhalte“ steht mittig neben dem Text
+            if top and (k := next((k for k in range(top + 1, min(top + 40, len(lines))) if re.match(r"\s*Inhalte\b", lines[k][1])), None)):
+                out[top], out[k] = (lines[top][0], "Inhalte"), (lines[k][0], re.sub(r"^\s*Inhalte", "", lines[k][1]))
+                if end := next((x for x in range(k + 1, min(k + 40, len(lines))) if re.match(r"\s{20,}Die Studierenden", lines[x][1])), None):
+                    out[end] = (lines[end][0], f"Lernziele {lines[end][1].strip()}")
+    return out
+
+
 def _lines(text_path):
     from .extract import load_text
     lines = [(p["page"], ln.replace("\xa0", " ").rstrip()) for p in load_text(text_path) for ln in p["text"].splitlines() if ln.strip()]
+    if any(re.match(r"MODULNUMMER\s+VERORTUNG IM STUDIENVERLAUF", ln) for _, ln in lines[:200]):  # Duale Hochschule Baden-Württemberg
+        lines = _dhbw(lines)
+    lines = _marked(lines)
     for i, (page, ln) in enumerate(lines[:-1]):  # Beschriftung allein in der Zeile, Titel darunter (Köln)
         if re.fullmatch(r"\s*Titel des Moduls\s*", ln):
             lines[i] = (page, f"Titel des Moduls: {lines[i + 1][1].strip()}")
@@ -171,6 +256,9 @@ def _lines(text_path):
 
 
 def _title(line: str) -> str | None:
+    marked = line
+    if re.search(r"(Modulname|Titel|Modulbezeichnung).*\S \| [A-Z]", line) or re.match(r"[^|]{4,60} \| [A-Z][a-z]+", line):
+        line = line.split(" | ")[0]  # „Mathematik A | Mathematics A“
     if re.match(r"\s*•.*\(Teil \d\)", line):
         return None  # „• Differentialgleichungen (Teil 1)“ gliedert den Inhalt (Koblenz)
     if re.search(r"(\. ?){4}|\s{3,}\d{1,3}$", line.rstrip()):
@@ -186,6 +274,8 @@ def _title(line: str) -> str | None:
     s = re.sub(r" \((MAT\d|IB\d*-MI\d|B-[A-Z]{2}-[A-Z]+\d+)\)$", "", s)
     if s.count("(") > s.count(")"):
         s = s[:s.rindex("(")].strip()  # abgeschnittener Klammerzusatz
+    if isinstance(marked, _Titled) and re.fullmatch(r"Wirtschafts- und Finanzmathematik|Wirtschaftsmathematik/ ?Statistik|Statistik/ ?Operations Research|(Mathematik|Statistik) für [A-ZÄÖÜ][a-zäöü]+( I+| \d)?|Mathematics & Statistics|Agrarstatistik und EDV|Quantitative Methoden|Mathematisch.naturwissenschaftliche Grundlagen( I+)?", s):
+        return s.replace("/", " und ").replace("&", "and").replace("  ", " ")
     return s if 5 <= len(s) <= 130 and TITLE.search(s) and not NOT_TITLE.search(s) else None
 
 
@@ -229,6 +319,8 @@ def _content(seg):
 def _ects(seg):
     if m := next((m for _, ln in seg if (m := re.fullmatch(r"\s*(\d{1,2}(?:,\d)?) Leistungspunkte\s*", ln))), None):  # Kiel, eigene Zeile weit hinten
         return float(m[1].replace(",", ".")), seg[0][0], m[0].strip()
+    if (i := next((i for i, (_, ln) in enumerate(seg[:-1]) if re.match(r"WORKLOAD INSGESAMT.*ECTS-LEISTUNGSPUNKTE$", ln)), None)) is not None and (m := re.match(r"\d+\s.*\s(\d{1,2})$", seg[i + 1][1])):
+        return float(m[1]), seg[i + 1][0], _squash(m[0])  # Duale Hochschule Baden-Württemberg
     for i, (page, ln) in enumerate(seg[:40]):
         if m := re.match(r"\s*LP\s{2,}(\d{1,2}(?:[.,]5)?)\s*$", ln) or re.match(r"LP\s{5,}\S", ln) and i + 1 < len(seg) and re.match(r"(\d{1,2})\s{5,}\S", seg[i + 1][1]):
             return float(m[1].replace(",", ".")), page if "LP" in m[0] else seg[i + 1][0], _squash(m[0] if "LP" in m[0] else seg[i + 1][1])[:200]
@@ -318,6 +410,10 @@ def _people(seg, label):
             names.append(("", m[2], _squash(m[0]).strip(" ,")))
         if names:
             return seg[k + 1][0], names
+    if (k := next((k for k, (_, ln) in enumerate(seg[:-1]) if re.match(r"MODULNUMMER\s+VERORTUNG IM STUDIENVERLAUF", ln)), None)) is not None:  # Duale Hochschule Baden-Württemberg
+        m = re.search(r"Studienjahr\s+\d\s+(\S.*?)(?:\s{3,}|$)", seg[k + 1][1])
+        names = [(_squash(x[1]), _squash(x[2]), _squash(x[0])) for x in PERSON.finditer(m[1])] if m and "verantwort" in label else []
+        return (seg[k + 1][0], names) if names else None
     for page, ln in seg[:12]:  # Bremerhaven: „Lehrpersonal   NN, Muster, Kern   modulverantw.   NN“
         if m := re.match(r"\s*Lehrpersonal\s{5,}(\S.*?)\s{5,}modulverantw\.\s+(\S.*)$", ln):
             names = [x for x in re.split(r",\s*", m[1] if "dozent" in label else m[2]) if re.fullmatch(r"[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?", x)]
@@ -413,7 +509,9 @@ def _full_names(con, uni_id: int, people):
     from .store import find_lecturer
     if not people:
         return people
-    page, ps = people
+    page, ps = people[0], [p for p in people[1] if not p[1].startswith("Keine ") and not p[1].endswith("-")]  # „Keine Verwendung in anderen Studiengängen“, abgeschnittener Name
+    if not ps:
+        return None
     if len(ps) == 2 and " " not in ps[0][1] + ps[1][1] and ps[1][1] in FIRST_NAMES and not find_lecturer(con, uni_id, ps[1][1]):
         return page, [(ps[0][0], f"{ps[1][1]} {ps[0][1]}", f"{ps[0][2]}, {ps[1][2]}")]
     fold = lambda s: re.sub(r"f+", "f", s)  # „Stefen“ statt „Steffen“: beim Auslesen der PDF verlorene Ligatur
@@ -620,7 +718,8 @@ def _read(text_path: str) -> list[dict]:
     for i in starts:
         name = _title(lines[i][1])
         seg = lines[i:i + 130]
-        if not isinstance(lines[i][1], _Titled) and len({m[1].lower() for _, ln in seg[:50] for m in LABELS.finditer(ln)}) < 4 or not any(LABELS.search(ln) for _, ln in seg[1:20 if re.match(r"\s*Modul\s{3,}[A-Z]{2,5}\d{4} - ", getattr(lines[i][1], "raw", "")) else 9]) and not (isinstance(lines[i][1], _Titled) and any("Modulname:" in ln for _, ln in seg[1:3])):
+        far = isinstance(lines[i][1], _Titled) and any(re.match(r"Kompetenzzuordnung|(?!Englische Modulbezeichnung$).*(Englische|Trimester|\bNr\.)|\s*Modulcode\b", ln, re.I) for _, ln in seg[1:25])  # erste Beschriftung erst weiter unten
+        if not isinstance(lines[i][1], _Titled) and len({m[1].lower() for _, ln in seg[:50] for m in LABELS.finditer(ln)}) < 4 or not far and not any(LABELS.search(ln) for _, ln in seg[1:20 if re.match(r"\s*Modul\s{3,}[A-Z]{2,5}\d{4} - ", getattr(lines[i][1], "raw", "")) else 9]) and not (isinstance(lines[i][1], _Titled) and any("Modulname:" in ln for _, ln in seg[1:3])):
             continue
         # Ein anderes Modul beginnt: dort aufhören, sofern dazwischen schon ein Inhaltsabschnitt lag.
         cut = next((k - i for k in starts if k > i + 8 and title_key(_title(lines[k][1])) != title_key(name)), len(seg))
@@ -629,7 +728,7 @@ def _read(text_path: str) -> list[dict]:
         if re.match(r"\s*\d\.\d+\s{2,}[A-ZÄÖÜ]", lines[i][1]):  # Jade: jedes Modul beginnt mit „2.6  Technische Mechanik“, auch die ohne Mathematik
             seg = seg[:next((k for k in range(8, len(seg)) if re.match(r"\s*\d\.\d+\s{2,}[A-ZÄÖÜ]", seg[k][1])), len(seg))]
         content = _content(seg)
-        m = found.setdefault(title_key(name), {"name": name, "code": (re.search(r"\bPN (\d{4,7})\b|\b([A-Z]{2,4}\d{4,8})\b", lines[i][1]) or re.match(r"[A-Z]{2,5}\d{4}", (re.match(r"\s*Modul\s{3,}([A-Z]{2,5}\d{4}) - ", getattr(lines[i][1], "raw", "")) or ["", ""])[1]) or [None])[0], "page": lines[i][0], "head": _squash(getattr(lines[i][1], "raw", lines[i][1]))[:200], "topics": [], "contents": []})
+        m = found.setdefault(title_key(name), {"name": name, "code": (re.search(r"\bPN (\d{4,7})\b|\b([A-Z]{2,4}\d{4,8})\b", lines[i][1]) or re.match(r"[A-Z]{2,5}\d{4}", (re.match(r"\s*Modul\s{3,}([A-Z]{2,5}\d{4}) - ", getattr(lines[i][1], "raw", "")) or re.search(r"\(([TW]\d[A-Z]+\d+)\)$", getattr(lines[i][1], "raw", "")) or ["", ""])[1]) or [None])[0], "page": lines[i][0], "head": _squash(getattr(lines[i][1], "raw", lines[i][1]))[:200], "topics": [], "contents": []})
         if content and not m["topics"]:
             m |= {"topics": topics_in(content, name), "contents": content, **({"page": lines[i][0], "ects": None, "responsible": None, "lecturers": None, "duration": None} if lines[i][0] > m["page"] + 5 else {})}  # vorher nur in einer Übersicht genannt
         for key, value in (("ects", _ects([x for x in lines[max(0, i - 2):i + 3] if re.search(r"\d ECTS / \d+ h|\s{10}\d+ C$", x[1])] or seg)), ("responsible", _people(seg, r"(modul)?verantwort(ung|liche?\S*)|modulkoordinat\S*|modulbeauftragte\S*|modulpromotor\S*|modul-koordination|module coordinator|\bresponsible\b|person in charge of module")),
@@ -643,6 +742,23 @@ def _read(text_path: str) -> list[dict]:
         elif len(m["name"]) > len(twin["name"]) and not re.match(r"(Mathematics|Stochastics|Statistics|Linear Algebra|Numerical|Discrete)\b", m["name"]):  # Modulgruppe und Veranstaltung auf derselben Seite
             twin |= {"name": m["name"], "head": m["head"], "page": m["page"]}
     return out
+
+
+def _proof(text_path, page: int, quote: str, value: float) -> str | None:
+    """Zitat für die ECTS-Zahl. In Tabellen steht zwischen Kopf und Zahl oft anderer Text: dann die Zeile mit der Zahl selbst."""
+    from .extract import load_text
+    from .store import check_quote
+    ok = lambda q: len(q) >= 3 and check_quote(text_path, page, q)[0] == "passed"
+    if ok(quote):
+        return quote
+    lines = [ln for p in load_text(text_path) if p["page"] == page for ln in p["text"].splitlines() if ln.strip()]
+    for k, ln in enumerate(lines):
+        if re.search(r"ECTS|Credit|Leistungspunkte|\bCP\b", ln):
+            for nxt in lines[k + 1:k + 5]:
+                if re.search(rf"(?<![\d.,]){value:g}(?![\d.,])", nxt):
+                    if q := next((q for q in (_squash(nxt), _squash(f"{ln} {nxt}")) if ok(q)), None):
+                        return q
+    return None
 
 
 def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str = "B.Sc.", dry: bool = False, skip: str | None = None) -> list[str]:
@@ -662,6 +778,9 @@ def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str 
             continue
         for k in ("responsible", "lecturers"):
             m[k] = _full_names(con, uni["id"], m.get(k))
+        if m.get("ects"):
+            quote = _proof(src["text_path"], m["ects"][1], m["ects"][2], m["ects"][0])
+            m["ects"] = (m["ects"][0], m["ects"][1], quote) if quote else None
         ids, name, same = {t["topic"] for t in m["topics"]}, m["name"], False
         code = (m["code"] or "").removeprefix("PN ") or None
         like = [x for x in known if (code and x["code"] == code) or base(x["name"]) == base(name)]

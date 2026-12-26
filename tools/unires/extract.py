@@ -113,3 +113,12 @@ def load_text(name: str) -> list[dict]:
     for p in pages:
         p["text"] = fix_umlauts(p["text"]).translate(LIGATURES)
     return pages
+
+
+def extract_xlsx(path) -> list[dict]:
+    """Tabellenblätter als Text, Spalten durch vier Leerzeichen getrennt. Ein Blatt ist eine Seite."""
+    import datetime
+    from openpyxl import load_workbook
+    show = lambda v: v.strftime("%d.%m.%Y" if (v.hour, v.minute) == (0, 0) else "%d.%m.%Y %H:%M") if isinstance(v, datetime.datetime) else v.strftime("%d.%m.%Y") if isinstance(v, datetime.date) else v.strftime("%H:%M") if isinstance(v, datetime.time) else " ".join(str(v).split())
+    book = load_workbook(path, read_only=True, data_only=True)
+    return [{"page": n, "method": "xlsx", "text": "\n".join(row for r in sheet.iter_rows(values_only=True) if (row := "    ".join(show(v) for v in r if v is not None)))} for n, sheet in enumerate(book.worksheets, 1) if sheet.sheet_state == "visible"]

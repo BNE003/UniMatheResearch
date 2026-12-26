@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 def fetch(jobs):
     for slug, *_, url in jobs:
-        r = subprocess.run([str(ROOT / "research"), "fetch", url, "--uni", slug, "--type", "modulhandbuch"], capture_output=True, text=True, cwd=ROOT)
+        r = subprocess.run([str(ROOT / "research"), "fetch", url, "--uni", slug, "--type", "modulhandbuch", "--why", "aktuelle verlinkte Fassung"], capture_output=True, text=True, cwd=ROOT)
         bad = re.search(r'"error": "([^"]*)"|FEHLER: (.*)', r.stdout + r.stderr)
         if bad:
             print("FEHLT", slug, url, "|", bad[1] or bad[2], flush=True)

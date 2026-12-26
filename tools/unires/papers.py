@@ -74,6 +74,41 @@ def _points_from_cover(pages: list[dict]) -> list[dict]:
     return [p | {"text": re.sub(head, lambda m: f"Aufgabe {m[1]} ({cover[m[1]]} Punkte) {m[2]}", p["text"])} for p in pages]
 
 
+def _numbered(pages: list[dict]) -> list[dict]:
+    """„Drei Punkte pro Aufgabe“, darunter nur „1. … 2. …“ in fortlaufender Zählung (Hochschule Bielefeld)."""
+    words = {"Zwei": 2, "Drei": 3, "Vier": 4, "Fünf": 5}
+    m = re.search(rf"({'|'.join(words)}) Punkte (?:pro|je) Aufgabe", pages[0]["text"])
+    if not m:
+        return pages
+    n, out = 1, []
+    for p in pages:
+        rows = []
+        for ln in p["text"].split("\n"):
+            if re.match(rf"\s*{n}\.\s", ln):
+                ln, n = f"Aufgabe {n} ({words[m[1]]} Punkte)\n{ln.split('.', 1)[1]}", n + 1
+            rows.append(ln)
+        out.append(p | {"text": "\n".join(rows)})
+    return out
+
+
+def grouped(pages: list[dict]) -> list[dict]:
+    """Übungsblätter mit „Seminargruppe A“ und darunter nur „1. … 2. …“ je Gruppe (Hochschule Bielefeld): durchgehend zählen."""
+    if not re.search(r"^\s*Seminargruppe [A-Z]\s*$", pages[0]["text"], re.M):
+        return pages
+    n, total, out = 1, 0, []
+    for p in pages:
+        rows = []
+        for ln in p["text"].split("\n"):
+            if re.match(r"\s*Seminargruppe [A-Z]\s*$", ln):
+                n = 1
+            elif re.match(rf"\s*{n}\.\s", ln):
+                n, total = n + 1, total + 1
+                ln = f"Aufgabe {total}\n{ln.split('.', 1)[1]}"
+            rows.append(ln)
+        out.append(p | {"text": "\n".join(rows)})
+    return out
+
+
 def tasks(pages: list[dict]) -> list[dict]:
     """Aufgaben mit Punkten und Themen. Themen sind nach Zahl der Treffer geordnet, das erste ist das Hauptthema."""
     vocab, proof, choice = terms()
@@ -130,7 +165,7 @@ def tasks(pages: list[dict]) -> list[dict]:
 
 def read(text_path: str) -> dict:
     from .extract import load_text
-    pages = _points_from_cover(_points_below([p | {"text": _heading(p["text"])} for p in load_text(text_path)]))
+    pages = _points_from_cover(_points_below(_numbered([p | {"text": _heading(p["text"])} for p in load_text(text_path)])))
     head = unicodedata.normalize("NFKC", pages[0]["text"])
     line = lambda r: (lambda m: (re.sub(r"\s+", " ", m[1]).strip(), re.sub(r"\s+", " ", m[0]).strip()) if m else None)(re.search(r, head))
     d = re.search(rf"(\d{{1,2}})\. ({'|'.join(MONTHS)}|Feburuar) (20\d\d)", head)  # der Tippfehler steht so auf einer Klausur der HTW Dresden

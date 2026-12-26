@@ -158,7 +158,10 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
     try:
         with HostGate(urlsplit(url).netloc):
             code, ctype, body = _http(url)
+            if "pdf" in ctype and 0 < (at := body[:2048].find(b"%PDF")):
+                body = body[at:]  # die IU liefert mitgespeicherte HTTP-Kopfzeilen vor der PDF aus
             is_pdf = body[:1024].lstrip().startswith(b"%PDF")
+            is_xlsx = not is_pdf and body[:4] == b"PK\x03\x04" and ("excel" in ctype or "spreadsheet" in ctype or ".xlsx" in url.lower())
             is_html = not is_pdf and ("html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype", b"<html")))
             method, title, text = "pdf" if is_pdf else "http", None, ""
             if is_html:
@@ -178,13 +181,15 @@ def fetch(con, url, uni_id=None, type_=None, render=False, refresh=False, force_
         if doc and (config.TEXTS / doc["text_path"]).exists() and not force_ocr:
             pages = None  # gleiche Datei unter anderer Adresse
         else:
-            path = config.DOCUMENTS / doc["path"] if doc else config.DOWNLOADS / f"{sha}.{'pdf' if is_pdf else 'html' if is_html else 'txt'}"
+            path = config.DOCUMENTS / doc["path"] if doc else config.DOWNLOADS / f"{sha}.{'pdf' if is_pdf else 'xlsx' if is_xlsx else 'html' if is_html else 'txt'}"
             if not path.exists():
                 tmp = path.with_suffix(".part")
                 tmp.write_bytes(body)
                 tmp.replace(path)
             if is_pdf:
                 pages = extract.extract_pdf(path, force_ocr)
+            elif is_xlsx:
+                pages = extract.extract_xlsx(path)
             elif is_html:
                 pages = [{"page": 1, "method": method, "text": text}]
             elif ctype.startswith("text/"):

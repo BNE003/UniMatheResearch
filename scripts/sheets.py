@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from unires import config  # noqa: E402
 from unires.db import connect, rows, tx  # noqa: E402
 from unires.extract import extract_links, load_text  # noqa: E402
-from unires.papers import tasks  # noqa: E402
+from unires.papers import grouped, tasks  # noqa: E402
 from unires.store import check_quote, save  # noqa: E402
 
 con = connect()
@@ -32,7 +32,7 @@ def load(job):
 
 def topics(pages):
     """Themen des Blatts: in wie vielen Aufgaben sie vorkommen, mit Fundstelle."""
-    text = [{"page": p["page"], "text": re.sub(r"(?m)^(\s*Aufgabe\s+\d+)\b[ .:]*(.*)$", r"\1 (1 Punkte) \2", p["text"])} for p in pages]
+    text = [{"page": p["page"], "text": re.sub(r"(?m)^(\s*Aufgabe\s+\d+)\b[ .:]*(.*)$", r"\1 (1 Punkte) \2", p["text"])} for p in grouped(pages)]
     count, first, found = Counter(), {}, tasks(text)
     for t in found:
         for x in t["topics"]:

@@ -878,5 +878,52 @@ Bachelor-Studiengang: Maschinenbau
                          [("Mathematik 1", "2027-01-18", "09:00", 120, ["Maschinenbau"]), ("Mathematik 2", "2027-01-18", "13:00", 120, ["Maschinenbau"])])
 
 
+class PackageThirteenTests(Base):
+    def test_titles_from_surroundings(self):
+        got = lambda *lines: [str(x[1]) for x in harvest._marked([(1, ln) for ln in lines])]
+        self.assertIn("Mathematik I", got("   BIW.21.001          Mathematik I", "   Modultitel (englisch)   Mathematics I")[0])
+        self.assertIn("Wirtschaftsmathematik", got("Modulbezeichnung        Wirtschaftsmathematik", "Englische Bezeichnung   Business Mathematics")[0])
+        plain = ["Analysis und Algebra", "Modulcode: FBE0070", "Verantwortung"]
+        self.assertEqual(got(*plain), plain)  # ohne den Code darüber ist die Zeile kein Titel
+
+    def test_dhbw_block(self):
+        got = [str(x[1]) for x in harvest._dhbw([(1, " " * 30 + "Mathematik (T4MB1005)"), (1, "LERNEINHEITEN UND INHALTE"), (1, "Lineare Algebra"), (2, "LERNEINHEITEN UND INHALTE"), (2, "Stand vom 01.10.2026   T4MB1005 // Seite 2"), (2, "Analysis"), (2, "BESONDERHEITEN")])]
+        self.assertIn("Mathematik", got[0])
+        self.assertEqual(got[1:], ["Inhalte", "Lineare Algebra", "Analysis", "Bemerkungen"])
+
+    def test_correlation_is_no_relation(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        self.assertNotIn("relation_properties", ids("Korrelationen und Regression"))
+        self.assertIn("relation_properties", ids("Mengen, Relationen, Abbildungen"))
+
+    def test_numbered_exam_and_groups(self):
+        text = "Drei Punkte pro Aufgabe. Mindestpunktzahl: 15\n1. Bestimmen Sie die Ableitung von f.\n2. Lösen Sie die Betragsungleichung.\n"
+        got = papers.tasks(papers._numbered([{"page": 1, "text": text}]))
+        self.assertEqual([(x["number"], x["points"]) for x in got], [("1", 3), ("2", 3)])
+        self.assertIn("inequalities", {t["topic"] for t in got[1]["topics"]})
+        sheet = papers.grouped([{"page": 1, "text": "Seminargruppe A\n 1. Erste\n 2. Zweite\nSeminargruppe B\n 1. Dritte\n"}])[0]["text"]
+        self.assertEqual([ln for ln in sheet.splitlines() if ln.startswith("Aufgabe")], ["Aufgabe 1", "Aufgabe 2", "Aufgabe 3"])
+        plain = [{"page": 1, "text": "1. Kapitel\n2. Kapitel"}]
+        self.assertEqual((papers.grouped(plain), papers._numbered(plain)), (plain, plain))
+
+    def test_column_rows_duesseldorf(self):
+        line = "Bachelor {}         2   10021 Mathematik II        Muster        Beispiel        25.01.2027        11:00        2 SK"
+        text = "\n".join([line.format(x) for x in ("EUT", "MPE", "UVT", "WIM")] + ["Bachelor EUT      7   60221 Mathematik III       Muster        N.N.        21.01.2027        14:00        SB",
+                "12011   Mathematik I            Bachelor EI (PI) 1       2022    5          22.02.27    Mo     15:30     1:30     Mensa + 05.1.001             Kern         KL            Muster             keine"])
+        got = exam_dates.column_rows([{"page": 1, "text": text}], "confirmed")
+        self.assertEqual([(r["title"], r["date"], r["start_time"], r["duration_min"], r["programs"], r["examiners"]) for r in got],
+                         [("Mathematik II", "2027-01-25", "11:00", 120, ["EUT", "MPE", "UVT", "WIM"], ["Muster"]), ("Mathematik I", "2027-02-22", "15:30", 90, ["EI"], ["Kern"])])
+
+    def test_xlsx_sheet_is_page(self):
+        import datetime
+        from openpyxl import Workbook
+        book = Workbook()
+        book.active.append(["Mathematik I", datetime.datetime(2027, 1, 19), datetime.time(11, 0)])
+        book.create_sheet("leer").sheet_state = "hidden"
+        path = config.DOWNLOADS / "plan.xlsx"
+        book.save(path)
+        self.assertEqual(extract.extract_xlsx(path), [{"page": 1, "method": "xlsx", "text": "Mathematik I    19.01.2027    11:00"}])
+
+
 if __name__ == "__main__":
     unittest.main()

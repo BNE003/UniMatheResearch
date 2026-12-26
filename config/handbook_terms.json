@@ -7,7 +7,7 @@
   ["(aussagen)?logik\\b|aussagenlogi|propositional", ["propositional_logic"], []],
   ["prädikatenlogi|quantor|predicate logic", ["predicate_logic"], []],
   ["boolesche|boolsche|boolean", ["boolean_algebra"], []],
-  ["relationen|\\brelations\\b", ["relation_properties"], ["equivalence_relations"]],
+  ["(?<!kor)relationen|\\brelations\\b", ["relation_properties"], ["equivalence_relations"]],
   ["äquivalenzrelation|equivalence relation", ["equivalence_relations"], []],
   ["abbildungen und|mengen(,| und) abbildungen|sets and maps", ["map_basics"], ["bijective_maps"]],
   ["beweis(techn|meth|verf|prinz|führ)|proof (tech|meth)|methods of proof", ["proof_methods"], []],

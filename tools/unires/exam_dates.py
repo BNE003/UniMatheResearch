@@ -305,6 +305,10 @@ _COLUMNS = (
     re.compile(rf"^\s*(?:[\d+]+\s+)+(?P<title>{_C}){_W}(?P<who>(?:Prof|Hr|Fr)\. \S+)\s+\d\s+WS(?:\+SS)?\s+(?:Mo|Di|Mi|Do|Fr|Sa)\. (?P<days>\d\d\.\d\d\.20\d\d)\s+\S+\s+(?P<a>\d\d:\d\d)\s+(?P<form>K) \((?P<min>\d{{2,3}})\)"),
     # Hochschule Kaiserslautern: „Statistik   Ba   1456   2249   --   Do   25.02.2027   90 min   11:00   12:30   Muster   Beispiel“
     re.compile(rf"^\s*(?P<title>{_C}){_W}Ba{_W}(?P<code>\d{{4}})\s+\S+\s+\S+\s+(?:Mo|Di|Mi|Do|Fr|Sa)\s+(?P<days>\d\d\.\d\d\.20\d\d)\s+(?P<min>\d{{2,3}}) min\s+(?P<a>\d{{1,2}}:\d\d)\s+\d{{1,2}}:\d\d\s+(?P<who>{_C})(?:{_W}(?P<second>[^\W\d]{_C}))?"),
+    # Hochschule Düsseldorf, Maschinenbau: „Bachelor EUT   2   10021 Mathematik II   Muster   Beispiel   25.01.2027   11:00   2 SK“, nur Zeilen mit Dauer (ohne: semesterbegleitend)
+    re.compile(rf"^\s*Bachelor (?P<prog>[A-Z]{{3}}){_W}\d\s+(?P<code>\d{{5}}) (?P<title>{_C}){_W}(?P<who>{_C}){_W}(?P<second>{_C}){_W}(?P<days>\d\d\.\d\d\.20\d\d)\s+(?P<a>\d{{1,2}}:\d\d)\s+(?P<std>\d(?:,\d)?) (?P<form>S[ABK])\b"),
+    # Hochschule Düsseldorf, Elektrotechnik: „12011   Mathematik I   Bachelor EI (PI) 1   2022   5   22.02.27   Mo   15:30   1:30   Mensa   Muster   KL   Beispiel“
+    re.compile(rf"^\s*(?P<code>\d{{5}})\s+(?P<title>{_C}){_W}Bachelor (?P<prog>[A-Z]{{2,3}})(?: \(PI\))?\s+\d\s+20\d\d\s+\d\s+(?P<days>\d\d\.\d\d\.\d\d)\s+(?:Mo|Di|Mi|Do|Fr|Sa)\s+(?P<a>\d\d:\d\d)\s+(?P<std>\d:\d\d)\s+\S.*?\s(?P<who>[A-ZÄÖÜ][\w-]+){_W}(?P<form>KL){_W}(?P<second>{_C})(?:{_W}|$)"),
 )
 _PROGRAM_OF = ((r"_ET_PZ\d", "Elektrotechnik"), (r"_MB_PZ\d", "Maschinenbau"), (r"/MB-Pruefungsplan", "Maschinenbau"), (r"/WIM-Pruefungsplan", "Wirtschaftsingenieurwesen Maschinenbau"), (r"/AInf-DTB-", "Angewandte Informatik/Digitale Technologien"))
 
@@ -316,11 +320,14 @@ def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
     for p in pages:
         for ln in p["text"].splitlines():
             m = next((m for rx in _COLUMNS if (m := rx.match(ln))), None)
-            if not m or (m.groupdict().get("form") or "Klausur") not in ("Klausur", "KL", "K") and "Klausur" not in m["form"]:
+            if not m or (m.groupdict().get("form") or "Klausur") not in ("Klausur", "KL", "K", "SK", "SA", "SB") and "Klausur" not in m["form"]:
                 continue
             g = m.groupdict()
             total += 1
             minutes = int(g["min"]) if g.get("min") else None
+            if g.get("std"):  # „2“ oder „1:30“ Stunden
+                h, _, rest = g["std"].partition(":")
+                minutes = int(h) * 60 + int(rest) if rest else int(float(h.replace(",", ".")) * 60)
             if g.get("b"):
                 minutes = (lambda a, b: int(b[0]) * 60 + int(b[1]) - int(a[0]) * 60 - int(a[1]))(g["a"].split(":"), g["b"].split(":"))
             for d in re.findall(rf"20\d\d-\d\d-\d\d|{_DATE}", g["days"]):
@@ -329,7 +336,7 @@ def column_rows(pages: list[dict], status: str, url: str = "") -> list[dict]:
                     continue
                 r = found.setdefault((day, g.get("a"), g["title"]), {k: None for k in FACTS} | {
                     "title": g["title"], "code": g.get("code"), "date": day, "start_time": parse_time(g["a"]) if g.get("a") else None, "duration_min": minutes if minutes and 30 <= minutes <= 300 else None,
-                    "exam_form": "Klausur", "examiners": [], "second_examiners": [], "programs": [plan] if plan else [], "tags": [], "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
+                    "exam_form": f"Schriftliche Prüfung, im Plan „{g['form']}“" if g.get("form") in ("SA", "SB") else "Klausur", "examiners": [], "second_examiners": [], "programs": [plan] if plan else [], "tags": [], "status": status, "page": p["page"], "quote": re.sub(r"\s+", " ", ln).strip()[:300],
                     "attempt": None, "heading": None, "weekday": None, "notes": None, "agrees": True})
                 for key, who in (("examiners", g["who"]), ("second_examiners", g.get("second"))):
                     who = re.sub(r"^([A-ZÄÖÜ][\w-]+) ([A-Z])\.$", r"\2. \1", who or "")  # „Neumann C.“
