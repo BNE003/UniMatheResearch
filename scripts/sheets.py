@@ -1,6 +1,6 @@
 """Übungsblätter einer Lehrveranstaltung ohne KI auswerten: Themen je Aufgabe, ein Nachweis je Blatt.
 
-Zeilen: slug|Modul|Lehrperson|Semester|Seite mit den Links|Muster der Blätter (regulärer Ausdruck)
+Zeilen: slug|Modul|Lehrperson|Semester|Seite mit den Links|Muster der Blätter (regulärer Ausdruck für den Linktext, mit „url:“ davor für die Adresse)
   .venv/bin/python -I scripts/sheets.py LISTE [save]
 Musterlösungen werden nicht geladen, nur gezählt.
 """
@@ -46,7 +46,7 @@ for ln in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
     if ln.strip():
         slug, module, who, sem, page, pattern = ln.strip().split("|", 5)
         links = extract_links((config.DOCUMENTS / rows(con, DOC, (page,))[0]["path"]).read_bytes(), page)
-        hit = {x["url"]: x["text"] for x in links if re.search(pattern, x["text"])}
+        hit = {x["url"]: x["text"] for x in links if re.search(pattern.removeprefix("url:"), x["url" if pattern.startswith("url:") else "text"])}
         solved = [u for u, t in hit.items() if re.search(r"l(ö|oe|ö)sung|beurteilung", t, re.I)]
         jobs.append((slug, module, who, sem, [u for u in hit if u not in solved], len(solved)))
 with ThreadPoolExecutor(4) as ex:
