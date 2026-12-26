@@ -3,7 +3,7 @@
  "ignore": ["grenzwerts(a|ä)tz\\w*( und grenzwertbegriff\\w*)?|grenzwertbegriffe und grenzwerts\\w*|limit theorems?", "iterierte\\w* logarithm\\w*", "kernel[ -](methods?|trick|functions?|estimat\\w*|density)|(measure|markov|reproducing) kernel", "decision trees?|(vc|vapnik)[ -]?dimension\\w*|dimensionality",
   "random vectors?", "eigenwerte\\w* (und|sowie|bzw\\.?) -vektoren", "\\(diskret,? (und )?stetig\\)", "endlicher dimension", "diese aussagen", "numerische differentiation|numerical differentiation", "cauchy\\w* integrals\\w+"],
  "terms": [
-  ["mengen(lehre|algebra)?\\b|set theory|\\bsets\\b", ["set_basics"], ["set_operations"]],
+  ["(?<!zahlen)mengen(lehre|algebra)?\\b|set theory|\\bsets\\b", ["set_basics"], ["set_operations"]],
   ["(aussagen)?logik\\b|aussagenlogi|propositional", ["propositional_logic"], []],
   ["prädikatenlogi|quantor|predicate logic", ["predicate_logic"], []],
   ["boolesche|boolsche|boolean", ["boolean_algebra"], []],

@@ -14,7 +14,7 @@
   ["vollständige\\w* induktion|induktions(anfang|schritt|beweis)", "induction", "Beweis mit vollständiger Induktion"],
   ["tautologie|wahrheitstabelle|wahrheitstafel|aussagenlog|zusammengesetzte aussage|implikation", "propositional_logic", "Aussagen mit Wahrheitstabelle prüfen"],
   ["teilmenge|potenzmenge|venn|schnittmenge|vereinigungsmenge|bezeichnet .{0,20}die menge der", "set_operations", "Mit Mengen rechnen"],
-  ["konvex|abgeschlossen .{0,40}beschränkt", "set_basics", "Eigenschaften von Punktmengen beurteilen"],
+  ["konvexe?[rn]? menge|menge.{0,25}konvex|abgeschlossen .{0,40}beschränkt", "set_basics", "Eigenschaften von Punktmengen beurteilen"],
   ["rekursiv|mehr stehen als in der vorherigen|folgenglied|explizite\\w* form|arithmetische folge|geometrische folge|\\bfolgen? \\(?\\.?a", "sequence_basics", "Folgen explizit und rekursiv darstellen"],
   ["konverg", "sequence_convergence", "Konvergenz prüfen"],
   ["\\breihen?\\b(?!nfolge)(?! gelegt)(?=.{0,80}(konverg|grenzwert|summe))", "series_basics", "Reihen untersuchen"],
