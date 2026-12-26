@@ -1,6 +1,7 @@
 """Kompakter Offline-Export für die App: export/unimathe/index.json und je Hochschule eine Datei."""
 import hashlib
 import json
+import re
 import shutil
 from datetime import date
 from pathlib import Path
@@ -10,7 +11,7 @@ from .db import now, rows
 from .exam_dates import CURRENT, listing
 from .profiles import app_plan, learning_plan, prerequisites
 from .quality import module_quality
-from .store import catalog, title_key
+from .store import catalog, find_lecturer, title_key
 from .textutil import semester_key, slugify
 
 SCHEMA_VERSION = 3
@@ -114,7 +115,7 @@ def export(con, unis: list[dict], out: Path) -> dict:
     logos = export_logos(out)
     index, skipped = [], []
     for u in unis:
-        used, modules, doc_l = set(), [], []
+        used, modules, doc_l, partial = set(), [], [], {}
         for m in rows(con, "SELECT * FROM modules WHERE university_id=? ORDER BY id", (u["id"],)):
             ps = rows(con, "SELECT p.*,l.key AS lecturer_key FROM profiles p LEFT JOIN lecturers l ON l.id=p.lecturer_id WHERE p.module_id=? ORDER BY p.lecturer_id IS NULL", (m["id"],))
             if not ps:
@@ -127,6 +128,15 @@ def export(con, unis: list[dict], out: Path) -> dict:
             v = max(rows(con, "SELECT * FROM module_versions WHERE module_id=?", (m["id"],)), key=lambda v: semester_key(v["version"]), default={})
             teach = {}
 
+            def person(name, uid=u["id"], partial=partial):
+                """Steht im Dokument nur der Nachname: bekannte Person der Hochschule, sofern eindeutig, sonst Eintrag mit dem Nachnamen allein."""
+                if who := find_lecturer(con, uid, name):
+                    return who["key"]
+                if not re.fullmatch(r"(?:(?:von|van|de|der|zu) )*[A-ZÄÖÜ][\w'’.-]+(?: [A-ZÄÖÜ][\w'’.-]+){0,3}", name) or re.search(r"N\. ?N\.|^[A-ZÄÖÜ]{2,4}$|Professur|Studien|Dozent|Lehr", name):
+                    return None
+                partial[slugify(name)] = name
+                return slugify(name)
+
             def seen(key, role, semester, teach=teach):
                 r = teach.setdefault(key, {})
                 r[role] = max(r.get(role, semester), semester, key=semester_key)
@@ -134,6 +144,9 @@ def export(con, unis: list[dict], out: Path) -> dict:
             for r in con.execute("SELECT DISTINCT l.key,l.name,o.role,f.semester FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id "
                                  "JOIN lecturers l ON l.id=o.lecturer_id WHERE f.module_id=?", (m["id"],)):
                 seen(r["key"], r["role"], r["semester"])
+            for r in con.execute("SELECT DISTINCT o.name,o.role,f.semester FROM offering_lecturers o JOIN offerings f ON f.id=o.offering_id WHERE f.module_id=? AND o.lecturer_id IS NULL", (m["id"],)):
+                if key := person(r["name"]):
+                    seen(key, r["role"], r["semester"])
             for r in con.execute("SELECT DISTINCT l.key,e.semester FROM exams e JOIN lecturers l ON l.id=e.lecturer_id WHERE e.module_id=? AND e.semester IS NOT NULL", (m["id"],)):
                 seen(r["key"], "examiner", r["semester"])
             keys = {r["name"]: r["key"] for r in con.execute("SELECT name,key FROM lecturers WHERE university_id=?", (u["id"],))}
@@ -141,8 +154,8 @@ def export(con, unis: list[dict], out: Path) -> dict:
                 # Im Handbuch genannt heißt nicht, dass die Person in diesem Semester gelesen hat: eigene Rolle.
                 for role, names in (("responsible", mv["responsible"]), ("handbook_lecturer", mv["lecturers"])):
                     for name in names or []:
-                        if name in keys:
-                            seen(keys[name], role, mv["version"])
+                        if key := keys.get(name) or person(name):
+                            seen(key, role, mv["version"])
             modules.append({"id": module_id(m), "code": m["code"], "name": m["name"], "aliases": m["aliases"] or [], "asOf": v.get("version"), "ects": v.get("ects"),
                             "programs": [{"id": slugify(f"{r['name']} {r['degree']}").replace("-", "_"), "semester": r["semester"]} for r in con.execute(
                                 "SELECT p.name,p.degree,x.semester FROM module_programs x JOIN programs p ON p.id=x.program_id WHERE x.module_id=?", (m["id"],))],
@@ -154,6 +167,7 @@ def export(con, unis: list[dict], out: Path) -> dict:
         need = {t["id"] for m in modules for t in m["lecturers"]} | {p["lecturerId"] for m in modules for p in m["profiles"] if p["lecturerId"]}
         doc_l = [{"id": r["key"], "name": r["name"], "title": r["academic_title"]} for r in con.execute(
             "SELECT * FROM lecturers WHERE university_id=? ORDER BY name", (u["id"],)) if r["key"] in need]
+        doc_l += [{"id": k, "name": n, "title": None, **({} if " " in n else {"surnameOnly": True})} for k, n in sorted(partial.items()) if k in need and k not in {x["id"] for x in doc_l}]
         progs = {p["id"] for m in modules for p in m["programs"]}
         doc = {"schemaVersion": SCHEMA_VERSION, "id": u["slug"], "name": u["name"], "shortName": u["short_name"], "state": u["state"], "city": u["city"],
                "programs": [{"id": i, "name": r["name"], "degree": r["degree"]} for r in con.execute("SELECT * FROM programs WHERE university_id=? ORDER BY name", (u["id"],))

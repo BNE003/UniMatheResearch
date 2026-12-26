@@ -343,6 +343,16 @@ class ProfileTests(Base):
         prof = json.loads(raw)["modules"][0]["profiles"][0]
         self.assertTrue(prof["appPlan"] and {t["topicId"] for t in prof["appPlan"]} <= app)
 
+    def test_export_keeps_surname_only_lecturers(self):
+        ev = [{"fields": ["responsible"], "source": URL, "quote": "schriftliche Prüfung 90 Minuten"}]
+        self.save(topics("module_handbook"), version() | {"responsible": ["Beispielberg", "N.N."], "evidence": ev})
+        self.profile()
+        out = config.EXPORTS / "t"
+        export.export(self.con, [self.uni], out)
+        doc = json.loads((out / "universities" / "hochschule-test.json").read_text(encoding="utf-8"))
+        self.assertIn({"id": "beispielberg", "name": "Beispielberg", "title": None, "surnameOnly": True}, doc["lecturers"])
+        self.assertEqual([x["id"] for x in doc["modules"][0]["lecturers"]], ["beispielberg"])
+
     def test_export_lists_handbook_lecturers_with_own_role(self):
         ev = [{"fields": ["exam_duration_min", "responsible", "lecturers"], "source": URL, "quote": "schriftliche Prüfung 90 Minuten"}]
         self.save(topics("module_handbook"), lecturer(), version(v="SoSe 2026", responsible=["Anna Muster"], lecturers=["Anna Muster"], evidence=ev))

@@ -56,6 +56,8 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `app sync` | App-Inhalte neu einlesen (nur lesend), Lücken neu berechnen |
 | `.venv/bin/python -I scripts/batch.py LISTE fetch\|dry\|save` | viele Handbücher auf einmal, Zeile: `slug\|Studiengang\|Abschluss\|Stand\|URL[\|Skip-Muster]` |
 | `scripts/plans.py`, `staff.py`, `toc.py` | ebenso Prüfungspläne, volle Namen der Lehrenden, Themen aus Skriptverzeichnissen. Listen in `progress/*.txt` |
+| `scripts/names.py dry\|save [Hochschule …]` | fehlende Lehrende aus schon geladenen Handbüchern nachtragen, ohne Abruf |
+| `scripts/names_import.py dry\|save DATEI …` | von Agenten gesammelte Namen speichern, jedes Zitat wird vorher geprüft. Auftrag: `progress/uni_agenten/_AUFTRAG_NAMEN.md` |
 | `scripts/sheets.py LISTE [save]` | Übungsblätter einer Lehrveranstaltung ohne KI auswerten, Zeile: `slug\|Modul\|Lehrperson\|Semester\|Seite mit Links\|Muster` |
 | `scripts/exams.py LISTE fetch\|dry\|save` | viele Klausuren auf einmal, Zeile: `E\|slug\|Modul\|Lehrperson\|Semester\|past_exam\|URL`. Deckblatt gegen Modul und Studiengang prüfen, gleichnamige Module gibt es oft mehrfach |
 | `scripts/htwd.py NUMMER…` | Prüfungspläne der HTW Dresden je Studiengang aus der öffentlichen Suchmaske laden, danach `dates extract` |

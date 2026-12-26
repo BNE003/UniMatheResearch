@@ -562,7 +562,7 @@ def _ects(seg):
 def _people(seg, label):
     """Personen neben oder unter der Beschriftung, ohne Wörter aus der Tabelle, die wie Nachnamen aussehen."""
     page, names = _people_raw(seg, label) or (None, [])
-    names = [x for x in names if not re.search(r"Lehrveranstaltung|voraussetzung|^(Start|Deutsch|Englisch|Veranstaltung)$", x[1])]
+    names = [x for x in names if not re.search(r"Lehrveranstaltung|voraussetzung|^(Professur|Notwendige|Sprachen) |^(Start|Deutsch|Englisch|Veranstaltung|Art|Diskussionen|Lecturers|Moodle|Mitwirkende|Skripte|Tafel|Beamer|Veranstaltungsdetails|Verwendbarkeit|Zusatzmaterial|Übungsblätter|Übungsleitende|Online-Tutorium)$", x[1])]
     return (page, names) if names else None
 
 
