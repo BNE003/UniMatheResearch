@@ -188,6 +188,23 @@ def export(con, unis: list[dict], out: Path) -> dict:
     return {"out": str(out), "universities": index, "without_profiles": skipped, "examDates": dates}
 
 
+def compact(src: Path, target: Path) -> dict:
+    """Eine einzige kleine Datei zum Einbauen in die App: alles, was die App selbst berechnen kann, und alle Quellen fehlen."""
+    pick = lambda d, *ks: {k: d[k] for k in ks}
+    unis = []
+    for e in json.loads((src / "index.json").read_text(encoding="utf-8"))["universities"]:
+        u = json.loads((src / e["file"]).read_text(encoding="utf-8"))
+        unis.append({**pick(u, "id", "name", "shortName", "city", "programs"),
+                     "lecturers": [{**pick(x, "id", "name", "title"), "surnameOnly": x.get("surnameOnly", False)} for x in u["lecturers"]],
+                     "modules": [{**pick(m, "id", "code", "name", "aliases", "asOf", "ects", "programs", "lecturers"),
+                                  "profiles": [{**pick(q, "profileType", "lecturerId"), "topics": [pick(t, "topicId", "intensity", "trust") for t in q["topics"]],
+                                                "examProfile": q["examProfile"]} for q in m["profiles"]]} for m in u["modules"]]})
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"schemaVersion": 1, "generatedAt": now(), "universities": unis}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(target)
+    return {"file": str(target), "universities": len(unis), "modules": sum(len(u["modules"]) for u in unis), "bytes": target.stat().st_size}
+
+
 def _write(p: Path, data) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -64,7 +64,7 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `scripts/bielefeld.py "WiSe 2026/27" "Fach=NUMMER" [save]` | Mathematikmodule der Uni Bielefeld aus der öffentlichen Studieninformation |
 | `scripts/planscan.py "WiSe 2026/27" [ab Quelle]` | Gegenprobe: Prüfungspläne ohne Ergebnis, in denen doch Mathematik neben einem Datum steht. Vor dem Abschluss jedes Pakets |
 | `scripts/logos.py [--dry] [--sites]` | fehlende Logos von Wikimedia Commons nach `catalog/logos/` laden, mit Lizenzangabe. Fortsetzbar, der Server erlaubt nur wenige Bilder je zehn Minuten |
-| `profiles`, `export [--only-dates]`, `progress`, `dashboard` | Auswertung und Ausgabe. `profiles` rechnet auch die Lücken neu |
+| `profiles`, `export [--only-dates\|--compact]`, `progress`, `dashboard` | Auswertung und Ausgabe. `profiles` rechnet auch die Lücken neu |
 | `report NAME CODE… --uni S` | Bericht `reports/NAME.md`, Bewertung aus `reports/notes/NAME.md` |
 
 ## Datenmodell in Kürze

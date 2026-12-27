@@ -500,7 +500,9 @@ def cmd_progress(con, a):
 
 
 def cmd_export(con, a):
-    from .export import export
+    from .export import compact, export
+    if a.compact:
+        return out(compact(Path(a.out).resolve(), Path(a.out).resolve().parent / "unimathe_kompakt.json"))
     if a.only_dates:
         from .export import export_dates
         return out(export_dates(con, Path(a.out).resolve()))
@@ -602,7 +604,8 @@ def main() -> None:
     add("gaps", cmd_gaps, o("action", choices=["list", "build", "show", "set"]), o("topic", nargs="?"), o("--status", choices=["open", "planned", "in_progress", "implemented", "review", "deferred", "not_relevant"]), o("--note"), o("--limit", type=int, default=25), scoped=False)
     add("app", cmd_app, o("action", choices=["sync"]), o("--app", help="Pfad zu den App-Inhalten"), scoped=False)
     add("progress", cmd_progress, scoped=False)
-    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")), o("--only-dates", action="store_true", help="nur exam_dates.json"))
+    add("export", cmd_export, o("--out", default=str(config.EXPORTS / "unimathe")), o("--only-dates", action="store_true", help="nur exam_dates.json"),
+        o("--compact", action="store_true", help="aus dem fertigen Export export/unimathe_kompakt.json bauen"))
     add("dashboard", cmd_dashboard, o("--port", type=int, default=8765), scoped=False)
     a = p.parse_args()
     con = connect()

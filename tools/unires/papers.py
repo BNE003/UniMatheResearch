@@ -153,7 +153,7 @@ def tasks(pages: list[dict]) -> list[dict]:
         # Werkzeug und Rechengrundlage sind Nebenthemen, wenn die Aufgabe etwas Spezielleres prüft.
         side = {"math_software", "function_properties", "matrix_operations", "ode_basics", "ode_linear_first"} | ({"ode_linear_higher", "continuity"} if special else set())
         order = sorted(hits, key=lambda t: (t in side and len(hits) > 1, -hits[t][0]))
-        if "least_squares" in hits:  # „Fehlerquadrate … minimal“ ist keine Extremwertaufgabe
+        if hits.keys() & {"least_squares", "linear_regression"}:  # „Fehlerquadrate … minimal“ ist keine Extremwertaufgabe
             hits.pop("optimization_1d", None)
             order = [k for k in order if k != "optimization_1d"]
         words = {t: h[2] for t, h in hits.items()}

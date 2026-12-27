@@ -364,6 +364,20 @@ class ProfileTests(Base):
             {"role": "handbook_lecturer", "lastSemester": "SoSe 2026"}, {"role": "responsible", "lastSemester": "SoSe 2026"}]}])
         self.assertEqual([l["name"] for l in d["lecturers"]], ["Anna Muster"])
 
+    def test_compact_export_leaves_out_what_the_app_computes(self):
+        ev = [{"fields": ["responsible"], "source": URL, "quote": "schriftliche Prüfung 90 Minuten"}]
+        self.save(topics("module_handbook"), version() | {"responsible": ["Beispielberg"], "evidence": ev})
+        self.profile()
+        out, f = config.EXPORTS / "t3", config.EXPORTS / "t3.json"
+        export.export(self.con, [self.uni], out)
+        self.assertEqual(export.compact(out, f)["modules"], 1)
+        u = json.loads(f.read_text(encoding="utf-8"))["universities"][0]
+        self.assertEqual(set(u), {"id", "name", "shortName", "city", "programs", "lecturers", "modules"})
+        self.assertIs(u["lecturers"][0]["surnameOnly"], True)
+        prof = u["modules"][0]["profiles"][0]
+        self.assertEqual(set(prof), {"profileType", "lecturerId", "topics", "examProfile"})
+        self.assertEqual(set(prof["topics"][0]), {"topicId", "intensity", "trust"})
+
     def test_plan_skips_marginal_mentions(self):
         plan = profiles.app_plan([{"topic_id": "recursion", "intensity": 2}])
         self.assertEqual([p["topicId"] for p in plan], ["1.3"])
@@ -981,6 +995,9 @@ class PackageThirteenTests(Base):
     def test_correlation_is_no_relation(self):
         ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
         self.assertNotIn("relation_properties", ids("Korrelationen und Regression"))
+        self.assertEqual({"linear_regression"}, ids("Regression") & {"linear_regression", "least_squares"})
+        self.assertEqual({"least_squares"}, ids("Methode der kleinsten Quadrate") & {"linear_regression", "least_squares"})
+        self.assertNotIn("linear_regression", ids("logistische Regression"))
         self.assertIn("relation_properties", ids("Mengen, Relationen, Abbildungen"))
 
     def test_numbered_exam_and_groups(self):
