@@ -513,17 +513,19 @@ class DateTests(Base):
 
 
 class GapTests(Base):
+    """Quaternionen sind bewusst nicht für die App vorgesehen und bleiben deshalb eine Lücke, auch wenn die App wächst."""
+
     def setUp(self):
         super().setUp()
-        self.save(module(), topics("module_handbook", "fourier_series"), topics("indirect", "graph_basics"))
-        self.profile(topic="fourier_series")
+        self.save(module(), topics("module_handbook", "quaternions"), topics("indirect", "graph_basics"))
+        self.profile(topic="quaternions")
 
-    def gap(self, t="fourier_series"):
+    def gap(self, t="quaternions"):
         return next((g for g in gaps.listing(self.con) if g["topic_id"] == t), None)
 
     def second_university(self):
         u = store.add_university(self.con, "Universität Zweitstadt", state="Hessen")
-        store.save(self.con, json.dumps({"university": u["slug"], "records": [module(name="Höhere Mathematik", code="HM"), {**topics("module_handbook", "fourier_series"), "module": "HM"}]}))
+        store.save(self.con, json.dumps({"university": u["slug"], "records": [module(name="Höhere Mathematik", code="HM"), {**topics("module_handbook", "quaternions"), "module": "HM"}]}))
         self.con.execute("UPDATE topic_evidence SET review='verified'")
         profiles.build(self.con, u["id"])
 
@@ -539,19 +541,19 @@ class GapTests(Base):
 
     def test_status_and_note_survive_and_unknown_never_gets_priority(self):
         gaps.build(self.con)
-        gaps.set_status(self.con, "fourier_series", "planned", "Kapitel in Kurs 2")
+        gaps.set_status(self.con, "quaternions", "planned", "Kapitel in Kurs 2")
         self.second_university()
         gaps.build(self.con)
         self.assertEqual((self.gap()["status"], self.gap()["note"]), ("planned", "Kapitel in Kurs 2"))
         self.assertEqual((self.gap("graph_basics")["priority"], self.gap("graph_basics")["certainty"]), ("research", "research"))
         self.assertIsNone(self.gap()["exam_evidence"])  # unbekannt ist nicht 0
         with self.assertRaises(store.UserError):
-            gaps.set_status(self.con, "fourier_series", "egal", None)
+            gaps.set_status(self.con, "quaternions", "egal", None)
 
     def test_gap_closes_when_topic_disappears_but_keeps_history(self):
         gaps.build(self.con)
-        gaps.set_status(self.con, "fourier_series", "in_progress", None)
-        self.con.execute("UPDATE topic_evidence SET review='rejected' WHERE topic_id='fourier_series'")
+        gaps.set_status(self.con, "quaternions", "in_progress", None)
+        self.con.execute("UPDATE topic_evidence SET review='rejected' WHERE topic_id='quaternions'")
         profiles.build(self.con, self.uni["id"])
         self.assertEqual(gaps.build(self.con)["closed"], 1)
         self.assertTrue(self.gap()["closed_at"] and self.gap()["status"] == "in_progress")
@@ -559,9 +561,9 @@ class GapTests(Base):
     def test_reports(self):
         gaps.refresh(self.con)
         r = config.BASE / "reports"
-        self.assertIn("Fourierreihen", (r / "content_roadmap.md").read_text(encoding="utf-8"))
+        self.assertIn("Quaternionen", (r / "content_roadmap.md").read_text(encoding="utf-8"))
         self.assertTrue(json.loads((r / "content_roadmap.json").read_text(encoding="utf-8"))["gaps"])
-        self.assertIn("Fourierreihen", (r / "content_gaps.csv").read_text(encoding="utf-8-sig"))
+        self.assertIn("Quaternionen", (r / "content_gaps.csv").read_text(encoding="utf-8-sig"))
 
 
 class HarvestTests(unittest.TestCase):

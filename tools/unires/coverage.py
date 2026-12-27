@@ -61,7 +61,7 @@ def build(app: Path = DEFAULT_APP) -> dict:
     for sid, s in catalog().items():
         ts, refs = terms(s, generic), s["unimathe"]["refs"]
         hit = lambda text: any(" " + x in text for x in ts)
-        home = sorted({r["topicId"] for r in refs}, key=lambda x: [int(y) for y in x.split(".")])
+        home = sorted({r["topicId"] for r in refs}, key=list(topics).index)
         ch = [topics[r["topicId"]]["chapters"][r["chapter"] - 1] | {"topicId": r["topicId"]} for r in refs if r["chapter"] and not r["partial"]]
         found = [e for tid in home for e in ex[tid] if hit(e["head"])] or [e for tid in home for e in ex[tid] if hit(e["all"])]
         # Füllt das Unterthema mindestens die Hälfte eines App-Themas, gehören dessen Aufgaben dazu.

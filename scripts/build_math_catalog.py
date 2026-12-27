@@ -63,7 +63,10 @@ def main():
                     continue
                 refs.append({"topicId": tid, "chapter": int(ch) if ch else None, "partial": partial,
                              "chapterTitle": app[tid]["chapters"][int(ch) - 1]["title"] if ch else None})
-            if p[3] == "x":
+            # Kacheln ohne Nummer ordnet die App selbst über topicIds zu, topics.txt muss sie nicht nennen.
+            refs += [{"topicId": t["id"], "chapter": c["index"], "partial": False, "chapterTitle": c["title"]}
+                     for t in app.values() if "." not in t["id"] for c in t["chapters"] if p[0] in c.get("topicIds", [])]
+            if p[3] == "x" and not refs:
                 coverage = "exam_only"
             elif refs:
                 coverage = "full" if any(not r["partial"] for r in refs) else "partial"

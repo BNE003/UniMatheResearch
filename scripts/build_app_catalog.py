@@ -46,6 +46,8 @@ def main():
     a = ap.parse_args()
     app = a.app
     decks = {d["topicID"]: len(d["cards"]) for d in load(app / "karteikarten/karteikarten.json")["decks"]}
+    cat = load(app / "katalog.json") or {"courses": [], "tiles": []}
+    tiles = {t["id"]: t for t in cat["tiles"]}
     contents = {f.name.removesuffix("_content.json"): load(f) for f in (app / "lerninhalt/de").glob("*_content.json")}
     by_id = {}
     for stem, c in contents.items():
@@ -53,7 +55,7 @@ def main():
     topics, courses, notes = [], [], []
     for tid, items in by_id.items():
         # Kursdateien haben ganzzahlige IDs, Themen "Kurs.Nummer".
-        if "." not in tid:
+        if tid not in tiles and "." not in tid:
             stem, c = max(items, key=lambda x: len(x[1].get("subTopics") or []))
             courses.append({"id": tid, "title": c["title"], "description": c["description"], "topicIds": [s["id"] for s in c.get("subTopics") or []]})
             continue
@@ -68,17 +70,25 @@ def main():
             notes.append(f"{tid} {stem}: Lektion {bool(lesson)}, Übungen {bool(ex)}")
         en = next((f for f in (app / "lerninhalt/en").glob("*_content.json") if load(f)["id"] == tid), None)
         ch = chapters(lesson) if lesson else []
+        tile = tiles.get(tid, {})
+        if tile and len(tile["chapters"]) != len(ch):
+            notes.append(f"{tid}: {len(ch)} Kapitel in der Lektion, {len(tile['chapters'])} in katalog.json")
+        else:
+            for x, y in zip(ch, tile.get("chapters", [])):
+                x |= {"id": y["id"], "topicIds": y["topicIds"]}
         exs = (ex or {}).get("exercises", [])
         summary = c.get("markdownContent") or ""
         topics.append({
-            "id": tid, "courseId": tid.split(".")[0], "stem": stem,
+            "id": tid, "courseId": tile.get("course") or tid.split(".")[0], "stem": stem, "draft": bool(tile.get("draft")),
             "title": {"de": c["title"], "en": load(en)["title"] if en else None}, "description": c["description"],
             "chapters": ch,
             "summaryHeadings": [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", summary, re.S)],
             "exercises": [{"id": f"{tid}/{e['id']}", "title": e["title"], "difficulty": e["difficulty"], "points": e.get("points")} for e in exs],
             "counts": {"steps": sum(x["steps"] for x in ch), "chapters": len(ch), "videos": sum(len(x["videos"]) for x in ch),
                        "exercises": len(exs), "byDifficulty": dict(Counter(e["difficulty"] for e in exs)), "flashcards": decks.get(tid, 0)}})
-    key = lambda t: [int(x) for x in t["id"].split(".")]
+    # Reihenfolge der App. Kacheln ohne Nummer (z. B. ana-fourier) stehen nur im Verzeichnis.
+    order, corder = list(tiles), [c["id"] for c in cat["courses"]]
+    key = lambda t: (order.index(t["id"]) if t["id"] in tiles else len(order), t["id"])
     topics.sort(key=key)
     exams = []
     for f in sorted((app / "klausuren/de").glob("*.json")):
@@ -90,10 +100,10 @@ def main():
            "learningPlan": {"templates": {"mathe1": ["1", "3"], "mathe2": ["2"]}, "unit": "topic",
                             "itemTypes": ["steps", "exercises", "exams", "content"],
                             "note": "Der Lernplan kennt nur ganze Themen in Kursreihenfolge, keine Kapitel oder Intensitäten."},
-           "courses": sorted(courses, key=lambda c: int(c["id"])), "topics": topics, "exams": exams, "notes": notes}
+           "courses": sorted(courses, key=lambda c: (corder.index(c["id"]) if c["id"] in corder else len(corder), c["id"])), "topics": topics, "exams": exams, "notes": notes}
     p = ROOT / "catalog/unimathe_topics.json"
     p.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"{len(courses)} Kurse, {len(topics)} Themen, {sum(t['counts']['exercises'] for t in topics)} Übungen, "
+    print(f"{len(courses)} Kurse, {len(topics)} Themen (davon {sum(t['draft'] for t in topics)} Entwürfe), {sum(t['counts']['exercises'] for t in topics)} Übungen, "
           f"{sum(t['counts']['videos'] for t in topics)} Videos, {len(exams)} Klausuren -> {p.relative_to(ROOT)}")
     print("Hinweise:", notes)
     if a.show:
