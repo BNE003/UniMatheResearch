@@ -889,6 +889,7 @@ def refresh(con, unis: list[dict], module_id: int | None = None, max_age_h: int 
                         continue
                 path = con.execute("SELECT d.path FROM sources s JOIN documents d ON d.id=s.document_id WHERE s.id=?", (p["id"],)).fetchone()[0]
                 for x in links(path):
+                    x["url"] = re.sub(r"\s", "%20", x["url"].strip())  # Leerzeichen in Links ließen sonst den ganzen Lauf abbrechen
                     if x["url"] not in known:
                         known.add(x["url"])
                         add_source(con, x["url"], u["id"], "pruefungsplan", x["text"] or None)

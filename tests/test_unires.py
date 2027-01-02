@@ -1031,5 +1031,34 @@ class PackageThirteenTests(Base):
         self.assertEqual(extract.extract_xlsx(path), [{"page": 1, "method": "xlsx", "text": "Mathematik I    19.01.2027    11:00"}])
 
 
+class GapRoundTests(Base):
+    def test_distributions_and_congruent_figures(self):
+        ids = lambda s: {t["topic"] for t in harvest.topics_in([(1, s)])}
+        self.assertNotIn("exponential_functions", ids("stetige Verteilungen (Gleich-, Exponential-, Normalverteilung)"))
+        self.assertIn("exponential_functions", ids("Exponential- und Logarithmusfunktionen"))
+        self.assertNotIn("modular_arithmetic", ids("Kongruenzabbildungen und zentrische Streckungen"))
+        self.assertIn("modular_arithmetic", ids("Teilbarkeit, Kongruenzen"))
+
+    def test_segment_ends_before_the_next_section(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import segment
+        lines = [(1, "Inhalt: Übersicht"), (2, "Inhalte:"), (2, "Folgen und Reihen"), (2, "Literatur"), (2, "Analysis")]
+        self.assertEqual(segment.cut(lines, 2, 2, "^Inhalt", "Literatur"), lines[1:3])
+        self.assertEqual(segment.cut(lines, 2, 2, "fehlt", "Literatur"), [])
+
+    def test_merge_keeps_old_name_and_evidence(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import merge_modules
+        for n in ("Mathe I", "Mathematik I"):
+            self.con.execute("INSERT INTO modules(university_id,key,name,updated_at) VALUES(?,?,?,'x')", (self.uni["id"], n, n))
+        old, new = (r[0] for r in self.con.execute("SELECT id FROM modules ORDER BY id"))
+        self.con.execute("UPDATE sources SET module_id=?", (old,))
+        merge_modules.merge(self.con, old, new)
+        self.assertEqual(json.loads(self.one("SELECT aliases FROM modules")), ["Mathe I"])
+        self.assertEqual(self.one("SELECT module_id FROM sources"), new)
+
+
 if __name__ == "__main__":
     unittest.main()

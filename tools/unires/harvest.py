@@ -1034,7 +1034,9 @@ def harvest(con, uni: dict, src: dict, program: str, semester: str, degree: str 
         return out or ["Kein Mathematikmodul erkannt"]
     records = list(seen.values()) + records
     with tx(con):
-        con.execute("DELETE FROM topic_evidence WHERE source_id=? AND review_note LIKE 'automatisch:%'", (src["id"],))
+        names = [r["name"] for r in records if r["type"] == "module"]  # mit --skip bleiben die Belege der übersprungenen Module erhalten
+        only = f" AND module_id IN (SELECT id FROM modules WHERE university_id=? AND name IN ({','.join('?' * len(names))}))" if skip else ""
+        con.execute(f"DELETE FROM topic_evidence WHERE source_id=? AND review_note LIKE 'automatisch:%'{only}", (src["id"], *((uni["id"], *names) if skip else ())))
     last = [con.execute(f"SELECT COALESCE(MAX(id),0) FROM {t}").fetchone()[0] for t in ("evidence", "topic_evidence")]
     res = save(con, json.dumps({"university": uni["slug"], "records": records}, ensure_ascii=False))
     note = "automatisch: Begriff und Wert stehen im Zitat aus dem offiziellen Handbuch"

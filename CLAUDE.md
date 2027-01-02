@@ -58,6 +58,8 @@ Alles läuft über `./research`. `-h` zeigt die Optionen.
 | `scripts/plans.py`, `staff.py`, `toc.py` | ebenso Prüfungspläne, volle Namen der Lehrenden, Themen aus Skriptverzeichnissen. Listen in `progress/*.txt` |
 | `scripts/names.py dry\|save [Hochschule …]` | fehlende Lehrende aus schon geladenen Handbüchern nachtragen, ohne Abruf |
 | `scripts/names_import.py dry\|save DATEI …` | von Agenten gesammelte Namen speichern, jedes Zitat wird vorher geprüft. Auftrag: `progress/uni_agenten/_AUFTRAG_NAMEN.md` |
+| `scripts/segment.py LISTE [save]` | Inhalt einzelner Module, deren Handbuch `harvest` nicht erkennt, Zeile: `QUELLE\|MODUL-ID\|SEITEN\|Semester\|ANFANG\|ENDE`. Liste in `progress/segmente.txt` |
+| `scripts/merge_modules.py dry\|save ALT:ZIEL …` | doppelt angelegte Module zusammenführen, alter Name wird Alias |
 | `scripts/sheets.py LISTE [save]` | Übungsblätter einer Lehrveranstaltung ohne KI auswerten, Zeile: `slug\|Modul\|Lehrperson\|Semester\|Seite mit Links\|Muster` |
 | `scripts/exams.py LISTE fetch\|dry\|save` | viele Klausuren auf einmal, Zeile: `E\|slug\|Modul\|Lehrperson\|Semester\|past_exam\|URL`. Deckblatt gegen Modul und Studiengang prüfen, gleichnamige Module gibt es oft mehrfach |
 | `scripts/htwd.py NUMMER…` | Prüfungspläne der HTW Dresden je Studiengang aus der öffentlichen Suchmaske laden, danach `dates extract` |
